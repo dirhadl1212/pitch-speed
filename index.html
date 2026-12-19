@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>구속 측정기</title>
+<style>
+  :root{--bg:#0f1412;--panel:#18201d;--line:#2a3531;--ink:#eef3ef;--mute:#8fa39a;--ball:#d9f24a;--accent:#d9f24a;--warn:#ffb454}
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+  main{max-width:560px;margin:0 auto;padding:16px 16px 40px}
+  h1{font-size:20px;margin:4px 0 2px;letter-spacing:-.02em}
+  .sub{color:var(--mute);font-size:13px;margin:0 0 14px}
+  .tabs{display:flex;gap:6px;background:var(--panel);padding:4px;border-radius:12px;margin-bottom:12px}
+  .tabs button{flex:1;border:0;background:transparent;color:var(--mute);font:inherit;font-size:15px;padding:10px;border-radius:9px}
+  .tabs button.on{background:var(--ink);color:var(--bg);font-weight:600}
+  .row{display:flex;gap:8px;margin-bottom:10px}
+  .row>label{flex:1;display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mute)}
+  select,input[type=number]{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:9px;font:inherit;font-size:15px;width:100%}
+  .btn{display:block;width:100%;border:0;border-radius:12px;padding:15px;font:inherit;font-size:16px;font-weight:700;background:var(--accent);color:#11160f;margin:6px 0 12px}
+  .btn.ghost{background:var(--panel);color:var(--ink);border:1px solid var(--line)}
+  .stage{position:relative;background:#000;border-radius:12px;overflow:hidden;aspect-ratio:16/9;margin-bottom:10px}
+  .stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+  .stage .ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--mute);font-size:14px;text-align:center;padding:20px}
+  .bar{height:6px;background:var(--panel);border-radius:3px;overflow:hidden;margin-bottom:6px}
+  .bar>i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
+  .status{font-size:12px;color:var(--mute);min-height:18px;margin-bottom:10px}
+  .status.warn{color:var(--warn)}
+  .big{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:8px;margin-bottom:12px}
+  .big div{background:var(--panel);border-radius:12px;padding:12px}
+  .big b{display:block;font-size:30px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+  .big div:first-child b{color:var(--accent);font-size:38px}
+  .big span{font-size:12px;color:var(--mute)}
+  .last{background:var(--panel);border-radius:12px;padding:16px;text-align:center;margin-bottom:12px;display:none}
+  .last b{font-size:64px;color:var(--accent);font-variant-numeric:tabular-nums;line-height:1}
+  .last span{display:block;color:var(--mute);font-size:13px;margin-top:4px}
+  ul{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+  li{display:flex;align-items:center;gap:10px;padding:11px 2px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+  li .no{color:var(--mute);width:26px;font-size:13px}
+  li .tm{flex:1;color:var(--mute);font-size:14px}
+  li .tm u{text-decoration:none;border-bottom:1px dashed var(--mute)}
+  li .v{font-size:20px;font-weight:700}
+  li .v small{font-size:12px;font-weight:400;color:var(--mute)}
+  li.max .v{color:var(--accent)}
+  li button{background:none;border:0;color:var(--mute);font-size:18px;padding:0 4px}
+  .note{color:var(--mute);font-size:12px;line-height:1.6;margin-top:16px}
+  .hide{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>⚾ 구속 측정기</h1>
+  <p class="sub">노란 공을 찾아서 날아가는 속도를 계산해요</p>
+  <div class="tabs"><button id="tCam" class="on">실시간 측정</button><button id="tFile">영상 분석</button></div>
+
+
+  <div class="row">
+    <label>공 종류
+      <select id="ball">
+        <option value="6.7">테니스공 (6.7cm)</option>
+        <option value="7.3">야구공 (7.3cm)</option>
+        <option value="7.0">유소년 연식구 (7.0cm)</option>
+        <option value="custom">직접 입력</option>
+      </select>
+    </label>
+    <label>던지는 방향
+      <select id="dir">
+        <option value="-1">오른쪽 → 왼쪽</option>
+        <option value="1">왼쪽 → 오른쪽</option>
+      </select>
+    </label>
+  </div>
+  <div class="row hide" id="customRow"><label>공 지름 (cm)<input id="ballCm" type="number" step="0.1" min="2" max="15" value="6.7"></label></div>
+
+  <div id="fileUI">
+    <div class="row">
+      <label>분석 속도
+        <select id="rate">
+          <option value="2">빠르게 (2배속)</option>
+          <option value="1">정확하게 (1배속)</option>
+          <option value="3">아주 빠르게 (3배속, 최신 폰)</option>
+        </select>
+      </label>
+    </div>
+    <input id="file" type="file" accept="video/*" class="hide">
+    <input id="shoot" type="file" accept="video/*" capture="environment" class="hide">
+    <div class="row"><button class="btn" id="rec" style="margin:0">📹 바로 촬영하기</button><button class="btn ghost" id="pick" style="margin:0">영상 선택하기</button></div>
+  </div>
+  <div id="camUI" class="hide">
+    <div class="row">
+      <label>음성 안내
+        <select id="voice"><option value="1">켜기 (구속을 말해 줘요)</option><option value="0">끄기</option></select>
+      </label>
+    </div>
+    <button class="btn" id="camBtn">카메라 켜기</button>
+  </div>
+
+  <div class="stage" id="stage">
+    <video id="vid" playsinline muted></video>
+    <canvas id="ov"></canvas>
+    <div class="ph" id="ph">공이 화면을 옆으로 가로지르게 찍은 영상을 고르거나 바로 촬영하세요</div>
+  </div>
+  <div class="bar" id="barWrap"><i id="bar"></i></div>
+  <div class="status" id="status"></div>
+
+  <div class="last" id="last"><b id="lastV">–</b><span id="lastT">마지막 공 (km/h)</span></div>
+
+  <div class="big">
+    <div><span>최고</span><b id="sMax">–</b></div>
+    <div><span>평균</span><b id="sAvg">–</b></div>
+    <div><span>개수</span><b id="sCnt">0</b></div>
+  </div>
+  <ul id="list"></ul>
+
+  <p class="note">
+    • 공 크기(픽셀)를 실제 지름과 비교해서 거리를 환산하므로 줄자가 필요 없어요.<br>
+    • 카메라는 고정하고, 공이 화면과 나란히 옆으로 지나가게 찍어야 정확해요. 정면으로 다가오는 공은 측정이 안 돼요.<br>
+    • 30fps 영상 기준 오차는 ±10% 정도예요. 60fps·슬로모션으로 찍으면 더 정확해요.<br>
+    • 카메라는 삼각대나 받침에 고정하세요. 화면이 흔들리는 구간은 자동으로 건너뛰어요.<br>
+    • 잘못 잡힌 공은 ✕로 지울 수 있고, 시간을 누르면 그 장면으로 이동해요.
+  </p>
+</main>
+<script>
+// ---- Pitch speed core: yellow-ball detection + tracking (shared by browser & node test) ----
+function createTracker(opts) {
+  const o = Object.assign({ W: 640, H: 360, dir: -1, ballCm: 6.7 }, opts);
+  const N = o.W * o.H;
+  const stat = new Float32Array(N);      // static-yellow accumulator
+  const mask = new Uint8Array(N);
+  const lab = new Int32Array(N);
+  const stack = new Int32Array(N);
+  let tracks = [];                        // active
+  const results = [];
+  let frameCount = 0;
+  let prevG = null, moving = 0;
+
+  function isYellow(r, g, b) {
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    if (mx < 110) return false;
+    const d = mx - mn;
+    if (d < 0.16 * mx) return false;       // saturation
+    let h;
+    if (mx === r) h = 60 * (((g - b) / d) % 6);
+    else if (mx === g) h = 60 * ((b - r) / d + 2);
+    else h = 60 * ((r - g) / d + 4);
+    if (h < 0) h += 360;
+    return h >= 44 && h <= 100;
+  }
+
+  function detect(px) {
+    const W = o.W, H = o.H;
+    let cnt = 0;
+    for (let i = 0, p = 0; i < N; i++, p += 4) {
+      const y = isYellow(px[p], px[p + 1], px[p + 2]) ? 1 : 0;
+      stat[i] = frameCount === 0 ? y : stat[i] * 0.97 + y * 0.03;
+      const m = y && stat[i] < 0.25 ? 1 : 0;
+      mask[i] = m; lab[i] = 0; cnt += m;
+    }
+    frameCount++;
+    // global motion check (camera shake / pan)
+    const G = new Uint8Array(Math.ceil(N / 37)); let gd = 0;
+    for (let i = 0, k = 0; i < N; i += 37, k++) { const p = i * 4; G[k] = (px[p] + 2 * px[p + 1] + px[p + 2]) >> 2; if (prevG) gd += Math.abs(G[k] - prevG[k]); }
+    const camMove = prevG && gd / G.length > 10;
+    prevG = G;
+    moving = camMove ? 8 : Math.max(0, moving - 1);
+    if (moving) return [];
+    if (frameCount < 20 || cnt > N * 0.02) return [];   // warming up or camera moving
+    const blobs = [];
+    let L = 0;
+    for (let i = 0; i < N; i++) {
+      if (!mask[i] || lab[i]) continue;
+      L++;
+      let sp = 0; stack[sp++] = i; lab[i] = L;
+      let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+      while (sp) {
+        const j = stack[--sp];
+        const x = j % W, y = (j / W) | 0;
+        n++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+        if (x > 0 && mask[j - 1] && !lab[j - 1]) { lab[j - 1] = L; stack[sp++] = j - 1; }
+        if (x < W - 1 && mask[j + 1] && !lab[j + 1]) { lab[j + 1] = L; stack[sp++] = j + 1; }
+        if (y > 0 && mask[j - W] && !lab[j - W]) { lab[j - W] = L; stack[sp++] = j - W; }
+        if (y < H - 1 && mask[j + W] && !lab[j + W]) { lab[j + W] = L; stack[sp++] = j + W; }
+      }
+      const sc = W / 1920, aMin = 110 * sc * sc, aMax = 4000 * sc * sc;
+      if (n < Math.max(4, aMin) || n > aMax) continue;
+      const cx = sx / n, cy = sy / n;
+      const vxx = sxx / n - cx * cx, vyy = syy / n - cy * cy, vxy = sxy / n - cx * cy;
+      const tr = (vxx + vyy) / 2, det = Math.sqrt(Math.max(0, ((vxx - vyy) / 2) ** 2 + vxy * vxy));
+      const minor = 4 * Math.sqrt(Math.max(0, tr - det)), major = 4 * Math.sqrt(tr + det);
+      if (minor < W * 0.0045) continue;
+      blobs.push({ x: cx, y: cy, n, minor, major });
+    }
+    return blobs;
+  }
+
+  const segs = [];
+  function finalize(t) { if (t.pts.length >= 2) segs.push(t.pts.slice()); }
+
+  function fitLine(p, k) {
+    const n = p.length, mt = p.reduce((a, q) => a + q.t, 0) / n, mk = p.reduce((a, q) => a + q[k], 0) / n;
+    let num = 0, den = 0;
+    for (const q of p) { num += (q.t - mt) * (q[k] - mk); den += (q.t - mt) ** 2; }
+    const v = den ? num / den : 0;
+    let rss = 0; for (const q of p) rss += (q[k] - (mk + v * (q.t - mt))) ** 2;
+    return { v, rms: Math.sqrt(rss / n) };
+  }
+  function trim(p) {
+    // drop slow wind-up/catch points at either end (ball still in hand / glove)
+    p = p.slice();
+    const sp = i => Math.hypot(p[i + 1].x - p[i].x, p[i + 1].y - p[i].y) / (p[i + 1].t - p[i].t);
+    for (let guard = 0; guard < 20 && p.length >= 4; guard++) {
+      const v = []; for (let i = 0; i < p.length - 1; i++) v.push(sp(i));
+      const med = v.slice().sort((a, b) => a - b)[v.length >> 1];
+      if (v[0] < 0.7 * med) p.shift();
+      else if (v[v.length - 1] < 0.7 * med) p.pop();
+      else break;
+    }
+    return p;
+  }
+  function evaluate(p) {
+    p = trim(p);
+    if (p.length < 3) return null;
+    const span = Math.abs(p[p.length - 1].x - p[0].x);
+    if (span < o.W * 0.12) return null;
+    const fx = fitLine(p, 'x'), fy = fitLine(p, 'y');
+    const vx = fx.v, vy = fy.v;
+    if (Math.sign(vx) !== o.dir || Math.abs(vy) > Math.abs(vx)) return null;
+    if (fx.rms > o.W * 0.02) return null;
+    const vpx = Math.hypot(vx, vy);
+    if (vpx < o.W * 1.0) return null;
+    const ds = p.map(q => q.minor).sort((a, b) => a - b);
+    const dia = ds[Math.min(ds.length - 1, Math.floor(ds.length * 0.6))];
+    const kmh = vpx / dia * (o.ballCm / 100) * 3.6;
+    if (kmh < 5 || kmh > 200) return null;
+    return { t: p[0].t, kmh, n: p.length, vpx, dia, pts: p };
+  }
+  // feed one frame: px = RGBA Uint8ClampedArray (W*H*4), t = seconds
+  function feed(px, t) {
+    const blobs = detect(px);
+    const W = o.W;
+    const minStep = W * 0.015, maxStep = W * 0.12;   // per 1/30 s
+    // retire stale tracks first
+    const keep = [];
+    for (const tr of tracks) {
+      if (t - tr.pts[tr.pts.length - 1].t > 0.14) finalize(tr); else keep.push(tr);
+    }
+    tracks = keep;
+    // longer tracks get first pick
+    tracks.sort((a, b) => b.pts.length - a.pts.length);
+    // extend tracks
+    const used = new Set();
+    for (const tr of tracks) {
+      const last = tr.pts[tr.pts.length - 1];
+      const dt = t - last.t;
+      if (dt <= 0) continue;
+      const f = dt * 30;
+      let px_, py_, tol;
+      if (tr.pts.length >= 2) {
+        const pr = tr.pts[tr.pts.length - 2];
+        const vx = (last.x - pr.x) / (last.t - pr.t), vy = (last.y - pr.y) / (last.t - pr.t);
+        px_ = last.x + vx * dt; py_ = last.y + vy * dt; tol = W * 0.03 + W * 0.01 * f;
+      } else { px_ = null; }
+      let best = -1, bd = 1e9;
+      blobs.forEach((b, i) => {
+        if (used.has(i)) return;
+        const dx = (b.x - last.x) * o.dir;
+        if (dx < minStep * f * 0.6 || dx > maxStep * f) return;
+        if (Math.abs(b.y - last.y) > dx + W * 0.03) return;
+        const d = px_ === null ? Math.abs(b.y - last.y) : Math.hypot(b.x - px_, b.y - py_);
+        if (px_ !== null && d > tol) return;
+        if (d < bd) { bd = d; best = i; }
+      });
+      if (best >= 0) { used.add(best); tr.pts.push(Object.assign({ t }, blobs[best])); }
+    }
+    // new tracks from unused blobs
+    blobs.forEach((b, i) => { if (!used.has(i)) tracks.push({ pts: [Object.assign({ t }, b)] }); });
+    if (tracks.length > 60) tracks = tracks.slice(-60);
+    return blobs;
+  }
+  function flush() { for (const tr of tracks) finalize(tr); tracks = []; }
+  // join segments of the same throw, then score
+  let cache = null, cacheLen = -1;
+  function list() {
+    if (cacheLen === segs.length) return cache;
+    const ss = segs.slice().sort((a, b) => a[0].t - b[0].t);
+    const groups = [];
+    for (const sgm of ss) {
+      let merged = false;
+      for (const g of groups) {
+        const last = g[g.length - 1];
+        if (sgm[0].t - last.t > 0.25 || sgm[0].t <= g[0].t - 1e-6) continue;
+        const cand = g.concat(sgm).sort((a, b) => a.t - b.t);
+        const fx = fitLine(cand, 'x');
+        if (Math.sign(fx.v) === o.dir && fitLine(cand, 'x').rms < o.W * 0.02 && fitLine(cand, 'y').rms < o.W * 0.03) {
+          g.length = 0; g.push(...cand); merged = true; break;
+        }
+      }
+      if (!merged) groups.push(sgm.slice());
+    }
+    const out = [];
+    for (const g of groups) {
+      const r = evaluate(g);
+      if (!r) continue;
+      const prev = out[out.length - 1];
+      if (prev && r.t - prev.t < 0.5) { if (r.n > prev.n) out[out.length - 1] = r; }
+      else out.push(r);
+    }
+    cache = out; cacheLen = segs.length;
+    return out;
+  }
+  return { feed, flush, list, segs, opts: o };
+}
+
+
+</script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const vid = $('vid'), ov = $('ov'), octx = ov.getContext('2d');
+  const work = document.createElement('canvas');
+  const wctx = work.getContext('2d', { willReadFrequently: true });
+  let tk = null, mode = 'file', running = false, stream = null;
+  let removed = new Set(), dur = 0, lastShown = null;
+  let wake = null;
+  let fps = 30, lastMT = null, skips = 0, frames = 0, skipCheckAt = 0;
+
+  const ballCm = () => $('ball').value === 'custom' ? (+$('ballCm').value || 6.7) : +$('ball').value;
+  const kmh = r => r.vpx / r.dia * ballCm() / 100 * 3.6;
+  const fmtT = t => { const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + s.toFixed(1).padStart(4, '0'); };
+  const status = (s, warn) => { $('status').textContent = s; $('status').className = 'status' + (warn ? ' warn' : ''); };
+
+  $('ball').onchange = () => { $('customRow').classList.toggle('hide', $('ball').value !== 'custom'); render(); };
+  $('ballCm').oninput = render;
+  $('dir').onchange = () => { if (running) status('방향은 다음 분석부터 적용돼요', true); };
+  $('tFile').onclick = () => setMode('file');
+  $('tCam').onclick = () => setMode('cam');
+  $('pick').onclick = () => $('file').click();
+  $('rec').onclick = () => $('shoot').click();
+  $('shoot').onchange = () => { const f = $('shoot').files[0]; if (f) analyze(f); $('shoot').value = ''; };
+
+  function setMode(m) {
+    stop();
+    mode = m;
+    $('tFile').classList.toggle('on', m === 'file'); $('tCam').classList.toggle('on', m === 'cam');
+    $('fileUI').classList.toggle('hide', m !== 'file'); $('camUI').classList.toggle('hide', m !== 'cam');
+    $('barWrap').classList.toggle('hide', m !== 'file');
+    $('last').style.display = m === 'cam' ? 'block' : 'none';
+    $('ph').textContent = m === 'cam' ? '카메라를 고정하고 공이 옆으로 지나가게 맞춰 주세요' : '공이 화면을 옆으로 가로지르게 찍은 영상을 고르거나 바로 촬영하세요';
+    $('ph').classList.remove('hide');
+    vid.removeAttribute('src'); vid.srcObject = null;
+    tk = null; render(); status('');
+  }
+
+  function setupTracker(w, h) {
+    const s = Math.min(1, Math.sqrt(640 * 360 / (w * h)));
+    const W = Math.round(w * s), H = Math.round(h * s);
+    work.width = W; work.height = H; ov.width = W; ov.height = H;
+    $('stage').style.aspectRatio = w + '/' + h;
+    tk = createTracker({ W, H, dir: +$('dir').value, ballCm: 6.7 });
+    window.__tk = tk;
+    removed = new Set(); lastShown = null; lastMT = null; skips = 0; frames = 0; skipCheckAt = 0;
+    render();
+  }
+
+  function onFrame(mt) {
+    if (!tk) return;
+    wctx.drawImage(vid, 0, 0, work.width, work.height);
+    const img = wctx.getImageData(0, 0, work.width, work.height);
+    const blobs = tk.feed(img.data, mt);
+    // frame-skip monitoring (file mode)
+    if (lastMT !== null) {
+      const d = mt - lastMT;
+      if (d > 0 && d < 1 / 24) fps = fps * 0.9 + (1 / d) * 0.1;
+      if (d > 1.6 / fps) skips++;
+      frames++;
+    }
+    lastMT = mt;
+    window.__stat = { frames, skips, fps: fps.toFixed(1), rate: vid.playbackRate, mt: mt.toFixed(2), blobs: blobs.length, W: work.width, H: work.height };
+    if (mode === 'file' && frames - skipCheckAt >= 60) {
+      if (skips / (frames - skipCheckAt) > 0.08 && vid.playbackRate > 1) {
+        vid.playbackRate = Math.max(1, vid.playbackRate - 1);
+        status(`폰이 따라가지 못해서 ${vid.playbackRate}배속으로 낮췄어요`, true);
+      }
+      skips = 0; skipCheckAt = frames;
+    }
+    // overlay
+    octx.clearRect(0, 0, ov.width, ov.height);
+    octx.strokeStyle = '#d9f24a'; octx.lineWidth = 2;
+    for (const b of blobs) { octx.beginPath(); octx.arc(b.x, b.y, Math.max(6, b.minor), 0, 7); octx.stroke(); }
+    const L = tk.list();
+    const lr = L[L.length - 1];
+    if (lr && mt - lr.t < 1.5) {
+      octx.fillStyle = '#d9f24a';
+      for (const p of lr.pts) { octx.beginPath(); octx.arc(p.x, p.y, 3, 0, 7); octx.fill(); }
+    }
+    if (mode === 'file' && dur) $('bar').style.width = (mt / dur * 100).toFixed(1) + '%';
+    render();
+  }
+
+  function loop() {
+    if (!running) return;
+    if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+      vid.requestVideoFrameCallback((now, meta) => { if (!running) return; onFrame(meta.mediaTime); loop(); });
+    } else {
+      let lt = -1;
+      const f = () => { if (!running) return; if (vid.currentTime !== lt) { lt = vid.currentTime; onFrame(lt); } requestAnimationFrame(f); };
+      requestAnimationFrame(f);
+    }
+  }
+
+  function stop() {
+    running = false;
+    try { vid.pause(); } catch (e) {}
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    if (tk) tk.flush();
+    $('camBtn').textContent = '카메라 켜기';
+    if (wake) { try { wake.release(); } catch (e) {} wake = null; }
+  }
+
+  // ---- file mode ----
+  $('file').onchange = () => { const f = $('file').files[0]; if (f) analyze(f); };
+  function analyze(f) {
+    stop();
+    vid.srcObject = null;
+    vid.src = URL.createObjectURL(f);
+    vid.muted = true;
+    $('ph').classList.add('hide');
+    status('영상 불러오는 중…');
+    vid.onloadedmetadata = () => {
+      dur = vid.duration;
+      setupTracker(vid.videoWidth, vid.videoHeight);
+      vid.currentTime = 0;
+      vid.playbackRate = +$('rate').value;
+      running = true;
+      const t0 = performance.now();
+      vid.onended = () => {
+        stop(); $('bar').style.width = '100%'; render();
+        status(`분석 완료 · ${((performance.now() - t0) / 1000).toFixed(0)}초 걸림`);
+        $('file').value = '';
+      };
+      vid.play().then(() => { status('분석 중… (화면을 끄지 마세요)'); loop(); })
+        .catch(() => status('재생을 시작할 수 없어요. 다시 선택해 주세요', true));
+    };
+    vid.onerror = () => status('이 영상 형식은 열 수 없어요', true);
+  }
+
+  // ---- camera mode ----
+  $('camBtn').onclick = async () => {
+    if (running) { stop(); status('카메라를 껐어요'); return; }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } } });
+    } catch (e) {
+      status(window.isSecureContext === false ? '카메라는 https 주소에서만 켜져요' : '카메라를 켤 수 없어요. 크롬의 카메라 권한을 허용해 주세요', true); return;
+    }
+    vid.removeAttribute('src');
+    vid.srcObject = stream; vid.playbackRate = 1;
+    $('ph').classList.add('hide');
+    await vid.play();
+    setupTracker(vid.videoWidth, vid.videoHeight);
+    running = true; loop();
+    const s = stream.getVideoTracks()[0].getSettings();
+    status(`측정 중 · ${s.frameRate ? Math.round(s.frameRate) + 'fps' : ''} — 카메라를 흔들지 마세요`);
+    $('camBtn').textContent = '카메라 끄기';
+    try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+  };
+
+  // ---- results ----
+  window.__seek = t => { if (mode !== 'file' || running || !vid.src) return; vid.currentTime = Math.max(0, t - 0.3); };
+  window.__del = t => { removed.add(t); render(); };
+
+  function render() {
+    const L = tk ? tk.list().filter(r => !removed.has(r.t)) : [];
+    const v = L.map(kmh);
+    const mx = v.length ? Math.max(...v) : null;
+    $('sMax').textContent = mx === null ? '–' : mx.toFixed(0);
+    $('sAvg').textContent = v.length ? (v.reduce((a, b) => a + b, 0) / v.length).toFixed(0) : '–';
+    $('sCnt').textContent = v.length;
+    const key = L.map(r => r.t).join() + '|' + ballCm();
+    if (key === $('list').dataset.key) return;
+    $('list').dataset.key = key;
+    $('list').innerHTML = L.map((r, i) =>
+      `<li class="${v[i] === mx ? 'max' : ''}"><span class="no">${i + 1}</span>` +
+      `<span class="tm">${mode === 'file' ? `<u onclick="__seek(${r.t})">${fmtT(r.t)}</u>` : fmtT(r.t)}</span>` +
+      `<span class="v">${v[i].toFixed(0)} <small>km/h</small></span>` +
+      `<button onclick="__del(${r.t})" aria-label="삭제">✕</button></li>`).reverse().join('');
+    if (mode === 'cam' && L.length && L[L.length - 1] !== lastShown) {
+      lastShown = L[L.length - 1];
+      $('lastV').textContent = v[v.length - 1].toFixed(0);
+      if (navigator.vibrate) navigator.vibrate(60);
+      if ($('voice').value === '1' && window.speechSynthesis) {
+        try { const u = new SpeechSynthesisUtterance(Math.round(v[v.length - 1]) + '킬로'); u.lang = 'ko-KR'; u.rate = 1.1; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {}
+      }
+    }
+  }
+  setMode(navigator.mediaDevices && navigator.mediaDevices.getUserMedia ? 'cam' : 'file');
+})();
+</script>
+</body>
+</html>
