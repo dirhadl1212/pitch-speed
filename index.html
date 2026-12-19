@@ -149,9 +149,20 @@ function createTracker(opts) {
   let frameCount = 0;
   let prevG = null, moving = 0;
 
+  // 화면 밝기에 맞춰 바뀌는 기준 (어두운 실내·밤에도 잡히도록)
+  let minBright = 110, minWhite = 150, minWhiteLo = 120, moveTh = 15;
+  function setLevels(px) {
+    // 밝은 쪽 상위 10% 밝기를 기준으로 삼는다 (평소 영상 ≈ 230~255)
+    const hist = new Uint32Array(256); let n = 0;
+    for (let i = 0; i < N * 4; i += 4 * 53) { hist[Math.max(px[i], px[i + 1], px[i + 2])]++; n++; }
+    let acc = 0, p90 = 255;
+    for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= n * 0.1) { p90 = v; break; } }
+    const k = Math.min(1, Math.max(0.3, p90 / 235));
+    minBright = 110 * k; minWhite = 150 * k; minWhiteLo = 120 * k; moveTh = Math.max(7, 15 * k);
+  }
   function isYellow(r, g, b) {
     const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-    if (mx < 110) return false;
+    if (mx < minBright) return false;
     const d = mx - mn;
     if (d < 0.16 * mx) return false;       // saturation
     let h;
@@ -164,11 +175,12 @@ function createTracker(opts) {
   // 흰 공(야구공·연식구): 밝고 색이 거의 없음. 흐리게 번져도 잡히도록 조금 넉넉하게
   function isWhite(r, g, b) {
     const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-    return mx >= 150 && mn >= 120 && (mx - mn) <= 0.22 * mx;
+    return mx >= minWhite && mn >= minWhiteLo && (mx - mn) <= 0.22 * mx;
   }
 
   function detect(px) {
     const W = o.W, H = o.H;
+    if (frameCount % 15 === 0) setLevels(px);
     let cnt = 0, mov = 0;
     for (let i = 0, p = 0, q = 0; i < N; i++, p += 4, q += 3) {
       const r = px[p], g = px[p + 1], b = px[p + 2];
@@ -178,7 +190,7 @@ function createTracker(opts) {
       stat[i] = frameCount === 0 ? y : stat[i] * 0.97 + y * 0.03;
       // 방금 전 프레임과 색이 크게 달라진 곳만 '움직이는 것'으로 본다 (잡티·가만히 있는 노란 물건 제외)
       const d = Math.max(Math.abs(r - prevRGB[q]), Math.abs(g - prevRGB[q + 1]), Math.abs(b - prevRGB[q + 2]));
-      const moved = havePrev && d > 15 ? 1 : 0;
+      const moved = havePrev && d > moveTh ? 1 : 0;
       mov += moved;
       prevRGB[q] = r; prevRGB[q + 1] = g; prevRGB[q + 2] = b;
       movedA[i] = moved; yelA[i] = cy;
@@ -484,7 +496,8 @@ function createTracker(opts) {
       vid.requestVideoFrameCallback((now, meta) => {
         if (!running) return;
         // 카메라는 찍힌 시각(밀리초)으로, 영상 파일은 영상 속 시각으로 잰다
-        const t = mode === 'cam' ? (meta.captureTime || meta.expectedDisplayTime || now) / 1000 - camT0 : meta.mediaTime;
+        // 카메라: 프레임이 화면에 올라온 시각(어느 폰에서나 확실함) / 영상 파일: 영상 속 시각
+        const t = mode === 'cam' ? now / 1000 - camT0 : meta.mediaTime;
         onFrame(t); loop();
       });
     } else {
