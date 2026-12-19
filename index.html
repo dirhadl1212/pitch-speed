@@ -357,7 +357,6 @@ function createTracker(opts) {
     work.width = W; work.height = H; ov.width = W; ov.height = H;
     $('stage').style.aspectRatio = w + '/' + h;
     tk = createTracker({ W, H, dir: +$('dir').value, ballCm: 6.7 });
-    window.__tk = tk;
     removed = new Set(); lastShown = null; lastMT = null; skips = 0; frames = 0; skipCheckAt = 0;
     render();
   }
@@ -375,7 +374,6 @@ function createTracker(opts) {
       frames++;
     }
     lastMT = mt;
-    window.__stat = { frames, skips, fps: fps.toFixed(1), rate: vid.playbackRate, mt: mt.toFixed(2), blobs: blobs.length, W: work.width, H: work.height };
     if (mode === 'file' && frames - skipCheckAt >= 60) {
       if (skips / (frames - skipCheckAt) > 0.08 && vid.playbackRate > 1) {
         vid.playbackRate = Math.max(1, vid.playbackRate - 1);
@@ -465,6 +463,7 @@ function createTracker(opts) {
   };
 
   // ---- results ----
+  window.__appPause = () => { if (mode === 'cam' && running) { stop(); status('앱을 내려서 카메라를 껐어요'); } };
   window.__seek = t => { if (mode !== 'file' || running || !vid.src) return; vid.currentTime = Math.max(0, t - 0.3); };
   window.__del = t => { removed.add(t); render(); };
 
@@ -487,7 +486,9 @@ function createTracker(opts) {
       lastShown = L[L.length - 1];
       $('lastV').textContent = v[v.length - 1].toFixed(0);
       if (navigator.vibrate) navigator.vibrate(60);
-      if ($('voice').value === '1' && window.speechSynthesis) {
+      if ($('voice').value === '1' && window.AndroidApp) {
+        try { window.AndroidApp.speak(Math.round(v[v.length - 1]) + '킬로'); } catch (e) {}
+      } else if ($('voice').value === '1' && window.speechSynthesis) {
         try { const u = new SpeechSynthesisUtterance(Math.round(v[v.length - 1]) + '킬로'); u.lang = 'ko-KR'; u.rate = 1.1; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {}
       }
     }

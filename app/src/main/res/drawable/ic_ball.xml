@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 속도선 -->
+    <path android:fillColor="#00000000" android:strokeColor="#D9F24A" android:strokeAlpha="0.55"
+        android:strokeWidth="3.5" android:strokeLineCap="round"
+        android:pathData="M30,46 L48,46 M26,56 L46,56 M32,66 L50,66" />
+    <!-- 공 -->
+    <path android:fillColor="#D9F24A" android:pathData="M66,56 m-17,0 a17,17 0 1,0 34,0 a17,17 0 1,0 -34,0" />
+    <!-- 테니스공 곡선 -->
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:pathData="M54,43 C61,50 61,62 54,69 M78,43 C71,50 71,62 78,69" />
+</vector>
