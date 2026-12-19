@@ -106,7 +106,7 @@
       </label>
     </div>
     <button class="btn" id="camBtn">카메라 켜기</button>
-    <button class="btn ghost hide" id="sendLog">📤 방금 기록 보내기</button>
+    <button class="btn ghost hide" id="sendLog">📤 지금까지 기록 보내기</button>
   </div>
 
   <div class="stage" id="stage">
@@ -437,7 +437,7 @@ function createTracker(opts) {
       pts: p.map(q => [+q.t.toFixed(3), Math.round(q.x), Math.round(q.y), +q.minor.toFixed(1), q.n]) });
   }
   function startLog() {
-    log = { app: '구속 측정기', started: new Date().toISOString(), ua: navigator.userAgent, settings: {
+    log = { app: '구속 측정기', started: new Date().toISOString(), segStart: +((performance.now() / 1000) - camT0).toFixed(3), ua: navigator.userAgent, settings: {
       ball: $('ball').selectedOptions[0].textContent, color: $('color').value, dir: $('dir').value }, diag: [], rejects: [], throws: [] };
   }
   function startRecording() {
@@ -470,7 +470,7 @@ function createTracker(opts) {
     const L = log, rec = recorder, chunks = recChunks;
     log = null; recorder = null; recChunks = [];
     if (!L || $('recSave').value !== '1') return;
-    L.throws = (tk ? tk.list() : []).map(r => ({ t: +r.t.toFixed(3), kmh: +kmh(r).toFixed(1), vpx: Math.round(r.vpx), dia: +r.dia.toFixed(2),
+    L.throws = (tk ? tk.list() : []).filter(r => r.t >= (L.segStart || 0) - 0.5).map(r => ({ t: +r.t.toFixed(3), kmh: +kmh(r).toFixed(1), vpx: Math.round(r.vpx), dia: +r.dia.toFixed(2),
       pts: r.pts.map(q => [+q.t.toFixed(3), Math.round(q.x), Math.round(q.y), +q.minor.toFixed(1), q.n]) }));
     L.proc = tk ? { W: tk.opts.W, H: tk.opts.H, rotate } : null;
     L.ended = new Date().toISOString();
@@ -495,8 +495,27 @@ function createTracker(opts) {
       status(`기록을 저장했어요 (다운로드/구속측정기 폴더) · 공 ${L.throws.length}개, 놓친 후보 ${L.rejects.length}개`);
       $('sendLog').classList.remove('hide');
     } else status('기록을 저장하지 못했어요', true);
+    return saved;
   }
-  $('sendLog').onclick = () => { try { if (lastSaved.length) window.AndroidApp.shareFiles(lastSaved.join('|')); } catch (e) {} };
+  // 측정 중에 누르면: 지금까지를 저장해서 보내고, 측정은 계속 (녹화·기록은 새로 이어서)
+  let sending = false;
+  $('sendLog').onclick = async () => {
+    if (sending) return;
+    try {
+      if (running && mode === 'cam' && log) {
+        sending = true;
+        $('sendLog').textContent = '⏳ 저장하는 중…';
+        const saved = await finishLog();
+        if (running && stream) { startLog(); startRecording(); }
+        if (saved && saved.length) window.AndroidApp.shareFiles(saved.join('|'));
+        if (running) status('측정 계속하는 중 · 보내기를 누르면 그때까지 기록을 보내요');
+      } else if (lastSaved.length) {
+        window.AndroidApp.shareFiles(lastSaved.join('|'));
+      }
+    } catch (e) {}
+    sending = false;
+    $('sendLog').textContent = '📤 지금까지 기록 보내기';
+  };
 
   function setupTracker(w, h) {
     if (rotate) { const t = w; w = h; h = t; }
@@ -647,8 +666,9 @@ function createTracker(opts) {
     if ($('voice').value === '1') sayText('측정을 시작합니다');
     setupTracker(vid.videoWidth, vid.videoHeight);
     camT0 = performance.now() / 1000;
-    $('sendLog').classList.add('hide');
     startLog(); startRecording();
+    // 기록 저장이 켜져 있고 앱 안이면, 측정 중에도 보내기 버튼을 보여 준다
+    $('sendLog').classList.toggle('hide', !($('recSave').value === '1' && window.AndroidApp && window.AndroidApp.fileBegin));
     running = true; loop();
     const s = stream.getVideoTracks()[0].getSettings();
     status(`측정 중 · ${s.frameRate ? Math.round(s.frameRate) + 'fps' : ''} — 카메라를 흔들지 마세요`);
