@@ -130,6 +130,9 @@ function createTracker(opts) {
   const mask = new Uint8Array(N);
   const lab = new Int32Array(N);
   const stack = new Int32Array(N);
+  const movedA = new Uint8Array(N);
+  const prevRGB = new Uint8Array(N * 3);   // 직전 프레임 색 (움직임 판정)
+  let havePrev = false;
   let tracks = [];                        // active
   const results = [];
   let frameCount = 0;
@@ -150,13 +153,22 @@ function createTracker(opts) {
 
   function detect(px) {
     const W = o.W, H = o.H;
-    let cnt = 0;
-    for (let i = 0, p = 0; i < N; i++, p += 4) {
-      const y = isYellow(px[p], px[p + 1], px[p + 2]) ? 1 : 0;
+    let cnt = 0, mov = 0;
+    for (let i = 0, p = 0, q = 0; i < N; i++, p += 4, q += 3) {
+      const r = px[p], g = px[p + 1], b = px[p + 2];
+      const y = isYellow(r, g, b) ? 1 : 0;
       stat[i] = frameCount === 0 ? y : stat[i] * 0.97 + y * 0.03;
+      // 방금 전 프레임과 색이 크게 달라진 곳만 '움직이는 것'으로 본다 (잡티·가만히 있는 노란 물건 제외)
+      const d = Math.max(Math.abs(r - prevRGB[q]), Math.abs(g - prevRGB[q + 1]), Math.abs(b - prevRGB[q + 2]));
+      const moved = havePrev && d > 15 ? 1 : 0;
+      mov += moved;
+      prevRGB[q] = r; prevRGB[q + 1] = g; prevRGB[q + 2] = b;
+      movedA[i] = moved;
       const m = y && stat[i] < 0.25 ? 1 : 0;
       mask[i] = m; lab[i] = 0; cnt += m;
     }
+    havePrev = true;
+    if (mov > N * 0.35) { frameCount++; return []; }   // 화면 대부분이 변함(조명 급변·자동노출·흔들림)
     frameCount++;
     // global motion check (camera shake / pan)
     const G = new Uint8Array(Math.ceil(N / 37)); let gd = 0;
@@ -172,11 +184,11 @@ function createTracker(opts) {
       if (!mask[i] || lab[i]) continue;
       L++;
       let sp = 0; stack[sp++] = i; lab[i] = L;
-      let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+      let n = 0, nm = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
       while (sp) {
         const j = stack[--sp];
         const x = j % W, y = (j / W) | 0;
-        n++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+        n++; nm += movedA[j]; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
         if (x > 0 && mask[j - 1] && !lab[j - 1]) { lab[j - 1] = L; stack[sp++] = j - 1; }
         if (x < W - 1 && mask[j + 1] && !lab[j + 1]) { lab[j + 1] = L; stack[sp++] = j + 1; }
         if (y > 0 && mask[j - W] && !lab[j - W]) { lab[j - W] = L; stack[sp++] = j - W; }
@@ -184,6 +196,7 @@ function createTracker(opts) {
       }
       const sc = W / 1920, aMin = 110 * sc * sc, aMax = 4000 * sc * sc;
       if (n < Math.max(4, aMin) || n > aMax) continue;
+      if (nm < n * 0.3) continue;              // 절반 이상이 방금 움직인 픽셀이어야 날아가는 공
       const cx = sx / n, cy = sy / n;
       const vxx = sxx / n - cx * cx, vyy = syy / n - cy * cy, vxy = sxy / n - cx * cy;
       const tr = (vxx + vyy) / 2, det = Math.sqrt(Math.max(0, ((vxx - vyy) / 2) ** 2 + vxy * vxy));
@@ -191,6 +204,7 @@ function createTracker(opts) {
       if (minor < W * 0.0045) continue;
       blobs.push({ x: cx, y: cy, n, minor, major });
     }
+    if (blobs.length > 12) return [];        // 후보가 너무 많으면 잡티 많은 프레임
     return blobs;
   }
 
@@ -229,10 +243,12 @@ function createTracker(opts) {
     if (fx.rms > o.W * 0.02) return null;
     const vpx = Math.hypot(vx, vy);
     if (vpx < o.W * 1.0) return null;
+    if (fy.rms > o.W * 0.025) return null;
     const ds = p.map(q => q.minor).sort((a, b) => a - b);
     const dia = ds[Math.min(ds.length - 1, Math.floor(ds.length * 0.6))];
+    if (ds[ds.length - 1] > ds[0] * 3) return null;          // 크기가 들쭉날쭉하면 공이 아님
     const kmh = vpx / dia * (o.ballCm / 100) * 3.6;
-    if (kmh < 5 || kmh > 200) return null;
+    if (kmh < 8 || kmh > 160) return null;
     return { t: p[0].t, kmh, n: p.length, vpx, dia, pts: p };
   }
   // feed one frame: px = RGBA Uint8ClampedArray (W*H*4), t = seconds
@@ -303,7 +319,8 @@ function createTracker(opts) {
       const r = evaluate(g);
       if (!r) continue;
       const prev = out[out.length - 1];
-      if (prev && r.t - prev.t < 0.5) { if (r.n > prev.n) out[out.length - 1] = r; }
+      // 1초 안에 두 번 던질 수는 없으니 같은 공으로 본다
+      if (prev && r.t - prev.t < 1.0) { if (r.n > prev.n) out[out.length - 1] = r; }
       else out.push(r);
     }
     cache = out; cacheLen = segs.length;
@@ -322,7 +339,7 @@ function createTracker(opts) {
   const wctx = work.getContext('2d', { willReadFrequently: true });
   let tk = null, mode = 'file', running = false, stream = null;
   let removed = new Set(), dur = 0, lastShown = null;
-  let wake = null;
+  let wake = null, camT0 = 0;
   let fps = 30, lastMT = null, skips = 0, frames = 0, skipCheckAt = 0;
 
   const ballCm = () => $('ball').value === 'custom' ? (+$('ballCm').value || 6.7) : +$('ball').value;
@@ -399,7 +416,12 @@ function createTracker(opts) {
   function loop() {
     if (!running) return;
     if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
-      vid.requestVideoFrameCallback((now, meta) => { if (!running) return; onFrame(meta.mediaTime); loop(); });
+      vid.requestVideoFrameCallback((now, meta) => {
+        if (!running) return;
+        // 카메라는 찍힌 시각(밀리초)으로, 영상 파일은 영상 속 시각으로 잰다
+        const t = mode === 'cam' ? (meta.captureTime || meta.expectedDisplayTime || now) / 1000 - camT0 : meta.mediaTime;
+        onFrame(t); loop();
+      });
     } else {
       let lt = -1;
       const f = () => { if (!running) return; if (vid.currentTime !== lt) { lt = vid.currentTime; onFrame(lt); } requestAnimationFrame(f); };
@@ -456,6 +478,7 @@ function createTracker(opts) {
     $('ph').classList.add('hide');
     await vid.play();
     setupTracker(vid.videoWidth, vid.videoHeight);
+    camT0 = performance.now() / 1000;
     running = true; loop();
     const s = stream.getVideoTracks()[0].getSettings();
     status(`측정 중 · ${s.frameRate ? Math.round(s.frameRate) + 'fps' : ''} — 카메라를 흔들지 마세요`);
