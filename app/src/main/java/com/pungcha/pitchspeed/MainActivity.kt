@@ -111,7 +111,19 @@ class MainActivity : Activity() {
         if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl(START_URL)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // 켤 때마다 새 버전이 있는지 조용히 확인
+        Updater.checkOnStart(this)
+    }
+
     inner class Bridge {
+        @JavascriptInterface
+        fun version(): String = Updater.currentName(this@MainActivity)
+
+        @JavascriptInterface
+        fun checkUpdate() { runOnUiThread { Updater.check(this@MainActivity, silent = false) } }
+
         @JavascriptInterface
         fun speak(text: String) {
             if (ttsReady) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "speed")

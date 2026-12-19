@@ -119,6 +119,7 @@
     • 카메라는 삼각대나 받침에 고정하세요. 화면이 흔들리는 구간은 자동으로 건너뛰어요.<br>
     • 잘못 잡힌 공은 ✕로 지울 수 있고, 시간을 누르면 그 장면으로 이동해요.
   </p>
+  <p class="note hide" id="appVer"><span id="verTxt"></span> · <u id="updBtn" style="cursor:pointer">업데이트 확인</u></p>
 </main>
 <script>
 // ---- Pitch speed core: yellow-ball detection + tracking (shared by browser & node test) ----
@@ -492,6 +493,11 @@ function createTracker(opts) {
         try { const u = new SpeechSynthesisUtterance(Math.round(v[v.length - 1]) + '킬로'); u.lang = 'ko-KR'; u.rate = 1.1; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {}
       }
     }
+  }
+  if (window.AndroidApp) {
+    try { $('verTxt').textContent = '버전 ' + window.AndroidApp.version(); } catch (e) {}
+    $('appVer').classList.remove('hide');
+    $('updBtn').onclick = () => { try { window.AndroidApp.checkUpdate(); } catch (e) {} };
   }
   setMode(navigator.mediaDevices && navigator.mediaDevices.getUserMedia ? 'cam' : 'file');
 })();

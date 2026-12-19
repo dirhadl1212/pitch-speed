@@ -47,4 +47,6 @@ android {
 dependencies {
     // 앱 안의 측정기 화면을 https 주소처럼 열어 주는 도구 (카메라가 켜지려면 필요)
     implementation("androidx.webkit:webkit:1.11.0")
+    // 업데이트 파일을 설치 화면에 넘겨줄 때 필요
+    implementation("androidx.core:core-ktx:1.13.1")
 }
