@@ -18,6 +18,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.webkit.WebViewAssetLoader
 import java.util.Locale
 
@@ -49,9 +50,16 @@ class MainActivity : Activity() {
 
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.KOREAN
+                val r = tts?.setLanguage(Locale.KOREAN) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    runOnUiThread {
+                        Toast.makeText(this, "휴대폰에 한국어 음성이 없어서 구속을 말해 줄 수 없어요.\n설정 → 텍스트 음성 변환에서 한국어를 받아 주세요.", Toast.LENGTH_LONG).show()
+                    }
+                }
                 tts?.setSpeechRate(1.1f)
                 ttsReady = true
+            } else {
+                runOnUiThread { Toast.makeText(this, "음성 기능을 켤 수 없어요", Toast.LENGTH_LONG).show() }
             }
         }
 
@@ -126,7 +134,9 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun speak(text: String) {
-            if (ttsReady) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "speed")
+            runOnUiThread {
+                if (ttsReady) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "speed")
+            }
         }
     }
 

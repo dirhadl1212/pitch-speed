@@ -110,6 +110,7 @@
   </div>
   <div class="bar" id="barWrap"><i id="bar"></i></div>
   <div class="status" id="status"></div>
+  <div class="status hide" id="diag"></div>
 
   <div class="last" id="last"><b id="lastV">–</b><span id="lastT">마지막 공 (km/h)</span></div>
 
@@ -219,7 +220,7 @@ function createTracker(opts) {
       const vxx = sxx / n - cx * cx, vyy = syy / n - cy * cy, vxy = sxy / n - cx * cy;
       const tr = (vxx + vyy) / 2, det = Math.sqrt(Math.max(0, ((vxx - vyy) / 2) ** 2 + vxy * vxy));
       const minor = 4 * Math.sqrt(Math.max(0, tr - det)), major = 4 * Math.sqrt(tr + det);
-      if (minor < W * 0.0045) continue;
+      if (minor < Math.max(2.4, W * 0.0045)) continue;   // 너무 작은 점(잡티)은 제외
       blobs.push({ x: cx, y: cy, n, minor, major, yel: ny > n * 0.5 });
     }
     if (blobs.length > 12) return [];        // 후보가 너무 많으면 잡티 많은 프레임
@@ -253,8 +254,8 @@ function createTracker(opts) {
   function rej(k, p) { if (o.onReject) o.onReject(k, p); return null; }
   function evaluate(p) {
     p = trim(p);
-    if (p.length < 3) return rej(1, p);
     const span = Math.abs(p[p.length - 1].x - p[0].x);
+    if (p.length < 3) return rej(1, p);
     if (span < o.W * 0.12) return rej(2, p);
     // 흰 공은 흰 옷·글러브·손과 헷갈리기 쉬움 → 더 길게, 더 여러 번 보여야 인정
     const whiteOnly = o.color === 'white' || (o.color === 'both' && !p.some(q => q.yel));
@@ -409,6 +410,7 @@ function createTracker(opts) {
   }
 
   function setupTracker(w, h) {
+    if (rotate) { const t = w; w = h; h = t; }
     const s = Math.min(1, Math.sqrt(640 * 360 / (w * h)));
     const W = Math.round(w * s), H = Math.round(h * s);
     work.width = W; work.height = H; ov.width = W; ov.height = H;
@@ -418,11 +420,35 @@ function createTracker(opts) {
     render();
   }
 
+  let rotate = false, diagFrames = 0, diagBlobs = 0, diagAt = 0, procMs = 0;
+  function drawFrame() {
+    if (!rotate) { wctx.drawImage(vid, 0, 0, work.width, work.height); return; }
+    // 카메라 화면이 옆으로 누워 들어올 때: 시계 방향으로 90도 돌려서 그린다
+    wctx.save();
+    wctx.translate(work.width, 0);
+    wctx.rotate(Math.PI / 2);
+    wctx.drawImage(vid, 0, 0, work.height, work.width);
+    wctx.restore();
+  }
   function onFrame(mt) {
     if (!tk) return;
-    wctx.drawImage(vid, 0, 0, work.width, work.height);
+    const p0 = performance.now();
+    drawFrame();
     const img = wctx.getImageData(0, 0, work.width, work.height);
     const blobs = tk.feed(img.data, mt);
+    procMs = procMs * 0.9 + (performance.now() - p0) * 0.1;
+    diagFrames++; diagBlobs += blobs.length;
+    if (mode === 'cam') {
+      const nowS = performance.now() / 1000;
+      if (!diagAt) diagAt = nowS;
+      if (nowS - diagAt >= 1) {
+        const f = diagFrames / (nowS - diagAt);
+        $('diag').textContent = `처리 ${f.toFixed(0)}장/초 · 한 장 ${procMs.toFixed(0)}ms · 카메라 ${vid.videoWidth}×${vid.videoHeight}${rotate ? ' (회전 보정)' : ''} · 공 후보 ${diagBlobs}`;
+        $('diag').className = 'status' + (f < 18 ? ' warn' : '');
+        if (f < 18) $('diag').textContent += ' — 폰이 느려서 공을 놓칠 수 있어요';
+        diagFrames = 0; diagBlobs = 0; diagAt = nowS;
+      }
+    }
     // frame-skip monitoring (file mode)
     if (lastMT !== null) {
       const d = mt - lastMT;
@@ -474,6 +500,7 @@ function createTracker(opts) {
     if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
     if (tk) tk.flush();
     $('camBtn').textContent = '카메라 켜기';
+    $('diag').classList.add('hide');
     if (wake) { try { wake.release(); } catch (e) {} wake = null; }
   }
 
@@ -488,6 +515,7 @@ function createTracker(opts) {
     status('영상 불러오는 중…');
     vid.onloadedmetadata = () => {
       dur = vid.duration;
+      rotate = false; $('diag').classList.add('hide');
       setupTracker(vid.videoWidth, vid.videoHeight);
       vid.currentTime = 0;
       vid.playbackRate = +$('rate').value;
@@ -516,6 +544,14 @@ function createTracker(opts) {
     vid.srcObject = stream; vid.playbackRate = 1;
     $('ph').classList.add('hide');
     await vid.play();
+    // 폰은 세로인데 카메라 화면이 가로로 들어오면(또는 반대) 돌려서 처리
+    const screenPortrait = window.innerHeight > window.innerWidth;
+    const videoPortrait = vid.videoHeight > vid.videoWidth;
+    rotate = vid.videoWidth > 0 && screenPortrait !== videoPortrait && /Android/i.test(navigator.userAgent) && screenPortrait;
+    diagAt = 0; diagFrames = 0; diagBlobs = 0;
+    $('diag').classList.remove('hide');
+    $('diag').textContent = '카메라 확인 중…';
+    if ($('voice').value === '1') sayText('측정을 시작합니다');
     setupTracker(vid.videoWidth, vid.videoHeight);
     camT0 = performance.now() / 1000;
     running = true; loop();
@@ -530,6 +566,12 @@ function createTracker(opts) {
   window.__seek = t => { if (mode !== 'file' || running || !vid.src) return; vid.currentTime = Math.max(0, t - 0.3); };
   window.__del = t => { removed.add(t); render(); };
 
+  function sayText(text) {
+    try {
+      if (window.AndroidApp) { window.AndroidApp.speak(text); return; }
+      if (window.speechSynthesis) { const u = new SpeechSynthesisUtterance(text); u.lang = 'ko-KR'; u.rate = 1.1; speechSynthesis.cancel(); speechSynthesis.speak(u); }
+    } catch (e) {}
+  }
   function render() {
     const L = tk ? tk.list().filter(r => !removed.has(r.t)) : [];
     const v = L.map(kmh);
@@ -549,11 +591,7 @@ function createTracker(opts) {
       lastShown = L[L.length - 1];
       $('lastV').textContent = v[v.length - 1].toFixed(0);
       if (navigator.vibrate) navigator.vibrate(60);
-      if ($('voice').value === '1' && window.AndroidApp) {
-        try { window.AndroidApp.speak(Math.round(v[v.length - 1]) + '킬로'); } catch (e) {}
-      } else if ($('voice').value === '1' && window.speechSynthesis) {
-        try { const u = new SpeechSynthesisUtterance(Math.round(v[v.length - 1]) + '킬로'); u.lang = 'ko-KR'; u.rate = 1.1; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {}
-      }
+      if ($('voice').value === '1') sayText(Math.round(v[v.length - 1]) + '킬로');
     }
   }
   if (window.AndroidApp) {
