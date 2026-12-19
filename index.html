@@ -50,19 +50,27 @@
 <body>
 <main>
   <h1>⚾ 구속 측정기</h1>
-  <p class="sub">노란 공을 찾아서 날아가는 속도를 계산해요</p>
+  <p class="sub">날아가는 공을 찾아서 속도를 계산해요</p>
   <div class="tabs"><button id="tCam" class="on">실시간 측정</button><button id="tFile">영상 분석</button></div>
 
 
   <div class="row">
     <label>공 종류
       <select id="ball">
-        <option value="6.7">테니스공 (6.7cm)</option>
-        <option value="7.3">야구공 (7.3cm)</option>
-        <option value="7.0">유소년 연식구 (7.0cm)</option>
+        <option value="6.7" data-color="yellow">테니스공 (6.7cm)</option>
+        <option value="7.3" data-color="white">야구공 (7.3cm)</option>
+        <option value="7.0" data-color="white">유소년 연식구 (7.0cm)</option>
         <option value="custom">직접 입력</option>
       </select>
     </label>
+    <label>공 색
+      <select id="color">
+        <option value="yellow">노란색</option>
+        <option value="white">흰색</option>
+      </select>
+    </label>
+  </div>
+  <div class="row">
     <label>던지는 방향
       <select id="dir">
         <option value="-1">오른쪽 → 왼쪽</option>
@@ -113,6 +121,7 @@
   <ul id="list"></ul>
 
   <p class="note">
+    • 흰 공은 흰 벽 앞을 지나가면 안 보여요. 공이 지나가는 뒤쪽이 어둡거나 색이 있는 곳에서 찍어 주세요. 흰 공은 노란 공보다 오차가 조금 더 커요.<br>
     • 공 크기(픽셀)를 실제 지름과 비교해서 거리를 환산하므로 줄자가 필요 없어요.<br>
     • 카메라는 고정하고, 공이 화면과 나란히 옆으로 지나가게 찍어야 정확해요. 정면으로 다가오는 공은 측정이 안 돼요.<br>
     • 30fps 영상 기준 오차는 ±10% 정도예요. 60fps·슬로모션으로 찍으면 더 정확해요.<br>
@@ -124,13 +133,14 @@
 <script>
 // ---- Pitch speed core: yellow-ball detection + tracking (shared by browser & node test) ----
 function createTracker(opts) {
-  const o = Object.assign({ W: 640, H: 360, dir: -1, ballCm: 6.7 }, opts);
+  const o = Object.assign({ W: 640, H: 360, dir: -1, ballCm: 6.7, color: 'yellow' }, opts);
   const N = o.W * o.H;
   const stat = new Float32Array(N);      // static-yellow accumulator
   const mask = new Uint8Array(N);
   const lab = new Int32Array(N);
   const stack = new Int32Array(N);
   const movedA = new Uint8Array(N);
+  const yelA = new Uint8Array(N);
   const prevRGB = new Uint8Array(N * 3);   // 직전 프레임 색 (움직임 판정)
   let havePrev = false;
   let tracks = [];                        // active
@@ -150,21 +160,29 @@ function createTracker(opts) {
     if (h < 0) h += 360;
     return h >= 44 && h <= 100;
   }
+  // 흰 공(야구공·연식구): 밝고 색이 거의 없음. 흐리게 번져도 잡히도록 조금 넉넉하게
+  function isWhite(r, g, b) {
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    return mx >= 150 && mn >= 120 && (mx - mn) <= 0.22 * mx;
+  }
 
   function detect(px) {
     const W = o.W, H = o.H;
     let cnt = 0, mov = 0;
     for (let i = 0, p = 0, q = 0; i < N; i++, p += 4, q += 3) {
       const r = px[p], g = px[p + 1], b = px[p + 2];
-      const y = isYellow(r, g, b) ? 1 : 0;
+      const cy = o.color !== 'white' && isYellow(r, g, b) ? 1 : 0;
+      const cw = o.color !== 'yellow' && isWhite(r, g, b) ? 1 : 0;
+      const y = cy;
       stat[i] = frameCount === 0 ? y : stat[i] * 0.97 + y * 0.03;
       // 방금 전 프레임과 색이 크게 달라진 곳만 '움직이는 것'으로 본다 (잡티·가만히 있는 노란 물건 제외)
       const d = Math.max(Math.abs(r - prevRGB[q]), Math.abs(g - prevRGB[q + 1]), Math.abs(b - prevRGB[q + 2]));
       const moved = havePrev && d > 15 ? 1 : 0;
       mov += moved;
       prevRGB[q] = r; prevRGB[q + 1] = g; prevRGB[q + 2] = b;
-      movedA[i] = moved;
-      const m = y && stat[i] < 0.25 ? 1 : 0;
+      movedA[i] = moved; yelA[i] = cy;
+      // 노란 공: 원래 노랗지 않던 자리에 나타난 노란색 / 흰 공: 방금 움직인 흰색 (흰 벽은 안 움직이니 빠짐)
+      const m = (y && stat[i] < 0.25) || (cw && moved) ? 1 : 0;
       mask[i] = m; lab[i] = 0; cnt += m;
     }
     havePrev = true;
@@ -184,11 +202,11 @@ function createTracker(opts) {
       if (!mask[i] || lab[i]) continue;
       L++;
       let sp = 0; stack[sp++] = i; lab[i] = L;
-      let n = 0, nm = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+      let n = 0, nm = 0, ny = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
       while (sp) {
         const j = stack[--sp];
         const x = j % W, y = (j / W) | 0;
-        n++; nm += movedA[j]; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+        n++; nm += movedA[j]; ny += yelA[j]; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
         if (x > 0 && mask[j - 1] && !lab[j - 1]) { lab[j - 1] = L; stack[sp++] = j - 1; }
         if (x < W - 1 && mask[j + 1] && !lab[j + 1]) { lab[j + 1] = L; stack[sp++] = j + 1; }
         if (y > 0 && mask[j - W] && !lab[j - W]) { lab[j - W] = L; stack[sp++] = j - W; }
@@ -202,7 +220,7 @@ function createTracker(opts) {
       const tr = (vxx + vyy) / 2, det = Math.sqrt(Math.max(0, ((vxx - vyy) / 2) ** 2 + vxy * vxy));
       const minor = 4 * Math.sqrt(Math.max(0, tr - det)), major = 4 * Math.sqrt(tr + det);
       if (minor < W * 0.0045) continue;
-      blobs.push({ x: cx, y: cy, n, minor, major });
+      blobs.push({ x: cx, y: cy, n, minor, major, yel: ny > n * 0.5 });
     }
     if (blobs.length > 12) return [];        // 후보가 너무 많으면 잡티 많은 프레임
     return blobs;
@@ -232,23 +250,38 @@ function createTracker(opts) {
     }
     return p;
   }
+  function rej(k, p) { if (o.onReject) o.onReject(k, p); return null; }
   function evaluate(p) {
     p = trim(p);
-    if (p.length < 3) return null;
+    if (p.length < 3) return rej(1, p);
     const span = Math.abs(p[p.length - 1].x - p[0].x);
-    if (span < o.W * 0.12) return null;
+    if (span < o.W * 0.12) return rej(2, p);
+    // 흰 공은 흰 옷·글러브·손과 헷갈리기 쉬움 → 더 길게, 더 여러 번 보여야 인정
+    const whiteOnly = o.color === 'white' || (o.color === 'both' && !p.some(q => q.yel));
+    if (whiteOnly && (p.length < 4 || span < o.W * 0.22)) return rej(12, p);
+    // 공은 일정한 빠르기로 날아간다: 구간마다 빠르기가 고르고 방향이 같아야 함
+    const sv = [];
+    for (let i = 0; i < p.length - 1; i++) {
+      const dt = p[i + 1].t - p[i].t;
+      if (dt <= 0 || dt > 0.35) return rej(3, p);                       // 중간에 너무 오래 끊기면 다른 물체
+      const sx = (p[i + 1].x - p[i].x) / dt;
+      if (sx * o.dir <= 0) return rej(4, p);
+      sv.push(Math.abs(sx));
+    }
+    const smed = sv.slice().sort((a, b) => a - b)[sv.length >> 1];
+    for (const v of sv) if (v < 0.5 * smed || v > 2.0 * smed) return rej(5, p);
     const fx = fitLine(p, 'x'), fy = fitLine(p, 'y');
     const vx = fx.v, vy = fy.v;
-    if (Math.sign(vx) !== o.dir || Math.abs(vy) > Math.abs(vx)) return null;
-    if (fx.rms > o.W * 0.02) return null;
+    if (Math.sign(vx) !== o.dir || Math.abs(vy) > Math.abs(vx)) return rej(6, p);
+    if (fx.rms > o.W * 0.02) return rej(7, p);
     const vpx = Math.hypot(vx, vy);
-    if (vpx < o.W * 1.0) return null;
-    if (fy.rms > o.W * 0.025) return null;
+    if (vpx < o.W * 1.0) return rej(8, p);
+    if (fy.rms > o.W * 0.025) return rej(9, p);
     const ds = p.map(q => q.minor).sort((a, b) => a - b);
     const dia = ds[Math.min(ds.length - 1, Math.floor(ds.length * 0.6))];
-    if (ds[ds.length - 1] > ds[0] * 3) return null;          // 크기가 들쭉날쭉하면 공이 아님
+    if (ds[ds.length - 1] > ds[0] * 3) return rej(10, p);          // 크기가 들쭉날쭉하면 공이 아님
     const kmh = vpx / dia * (o.ballCm / 100) * 3.6;
-    if (kmh < 8 || kmh > 160) return null;
+    if (kmh < 8 || kmh > 160) return rej(11, p);
     return { t: p[0].t, kmh, n: p.length, vpx, dia, pts: p };
   }
   // feed one frame: px = RGBA Uint8ClampedArray (W*H*4), t = seconds
@@ -347,7 +380,13 @@ function createTracker(opts) {
   const fmtT = t => { const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + s.toFixed(1).padStart(4, '0'); };
   const status = (s, warn) => { $('status').textContent = s; $('status').className = 'status' + (warn ? ' warn' : ''); };
 
-  $('ball').onchange = () => { $('customRow').classList.toggle('hide', $('ball').value !== 'custom'); render(); };
+  $('ball').onchange = () => {
+    $('customRow').classList.toggle('hide', $('ball').value !== 'custom');
+    const c = $('ball').selectedOptions[0].dataset.color;
+    if (c) { $('color').value = c; if (tk) tk.opts.color = c; }
+    render();
+  };
+  $('color').onchange = () => { if (tk) tk.opts.color = $('color').value; };
   $('ballCm').oninput = render;
   $('dir').onchange = () => { if (running) status('방향은 다음 분석부터 적용돼요', true); };
   $('tFile').onclick = () => setMode('file');
@@ -374,7 +413,7 @@ function createTracker(opts) {
     const W = Math.round(w * s), H = Math.round(h * s);
     work.width = W; work.height = H; ov.width = W; ov.height = H;
     $('stage').style.aspectRatio = w + '/' + h;
-    tk = createTracker({ W, H, dir: +$('dir').value, ballCm: 6.7 });
+    tk = createTracker({ W, H, dir: +$('dir').value, ballCm: 6.7, color: $('color').value });
     removed = new Set(); lastShown = null; lastMT = null; skips = 0; frames = 0; skipCheckAt = 0;
     render();
   }
