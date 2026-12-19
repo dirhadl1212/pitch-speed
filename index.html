@@ -100,7 +100,13 @@
         <select id="voice"><option value="1">켜기 (구속을 말해 줘요)</option><option value="0">끄기</option></select>
       </label>
     </div>
+    <div class="row">
+      <label>측정 기록 저장 (놓친 공 개선용)
+        <select id="recSave"><option value="1">켜기 — 화면 녹화 + 기록 저장</option><option value="0">끄기</option></select>
+      </label>
+    </div>
     <button class="btn" id="camBtn">카메라 켜기</button>
+    <button class="btn ghost hide" id="sendLog">📤 방금 기록 보내기</button>
   </div>
 
   <div class="stage" id="stage">
@@ -421,13 +427,84 @@ function createTracker(opts) {
     tk = null; render(); status('');
   }
 
+  // ---- 측정 기록 (녹화 + 후보/탈락 이유) ----
+  const REASONS = { 1: '점이 3개 미만', 2: '이동 거리가 짧음', 3: '중간에 오래 끊김', 4: '방향이 다름', 5: '빠르기가 고르지 않음',
+    6: '방향/기울기 맞지 않음', 7: '직선이 아님(가로)', 8: '너무 느림', 9: '직선이 아님(세로)', 10: '크기가 들쭉날쭉', 11: '구속 범위 밖', 12: '흰 공 기준 미달' };
+  let log = null, recorder = null, recChunks = [], lastSaved = [];
+  function logReject(k, p) {
+    if (!log || p.length < 2 || log.rejects.length > 3000) return;
+    log.rejects.push({ t: +p[0].t.toFixed(3), why: REASONS[k] || k,
+      pts: p.map(q => [+q.t.toFixed(3), Math.round(q.x), Math.round(q.y), +q.minor.toFixed(1), q.n]) });
+  }
+  function startLog() {
+    log = { app: '구속 측정기', started: new Date().toISOString(), ua: navigator.userAgent, settings: {
+      ball: $('ball').selectedOptions[0].textContent, color: $('color').value, dir: $('dir').value }, diag: [], rejects: [], throws: [] };
+  }
+  function startRecording() {
+    recorder = null; recChunks = [];
+    if ($('recSave').value !== '1' || !window.MediaRecorder || !stream) return;
+    try {
+      const types = ['video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+      const mimeType = types.find(t => MediaRecorder.isTypeSupported(t)) || '';
+      recorder = new MediaRecorder(stream, mimeType ? { mimeType, videoBitsPerSecond: 3000000 } : undefined);
+      recorder.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+      recorder.start(1000);
+      log.recordStart = +((performance.now() / 1000) - camT0).toFixed(3);
+    } catch (e) { recorder = null; }
+  }
+  const stamp = () => { const d = new Date(), z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`; };
+  async function saveBlob(name, blob, mime) {
+    const A = window.AndroidApp;
+    if (!A || !A.fileBegin) return null;
+    A.fileBegin(name);
+    const buf = new Uint8Array(await blob.arrayBuffer());
+    const CH = 384 * 1024;
+    for (let i = 0; i < buf.length; i += CH) {
+      let bin = ''; const part = buf.subarray(i, i + CH);
+      for (let j = 0; j < part.length; j += 8192) bin += String.fromCharCode.apply(null, part.subarray(j, j + 8192));
+      A.fileAppend(name, btoa(bin));
+    }
+    return A.fileFinish(name, mime) || null;
+  }
+  async function finishLog() {
+    const L = log, rec = recorder, chunks = recChunks;
+    log = null; recorder = null; recChunks = [];
+    if (!L || $('recSave').value !== '1') return;
+    L.throws = (tk ? tk.list() : []).map(r => ({ t: +r.t.toFixed(3), kmh: +kmh(r).toFixed(1), vpx: Math.round(r.vpx), dia: +r.dia.toFixed(2),
+      pts: r.pts.map(q => [+q.t.toFixed(3), Math.round(q.x), Math.round(q.y), +q.minor.toFixed(1), q.n]) }));
+    L.proc = tk ? { W: tk.opts.W, H: tk.opts.H, rotate } : null;
+    L.ended = new Date().toISOString();
+    if (!window.AndroidApp || !window.AndroidApp.fileBegin) return;
+    status('기록 저장 중… 잠시만요');
+    let videoBlob = null;
+    if (rec && rec.state !== 'inactive') {
+      await new Promise(res => { rec.onstop = res; try { rec.stop(); } catch (e) { res(); } });
+      videoBlob = new Blob(chunks, { type: rec.mimeType || 'video/webm' });
+    }
+    const base = 'pitch_' + stamp();
+    const saved = [];
+    try {
+      if (videoBlob && videoBlob.size) {
+        const ext = (videoBlob.type || '').includes('mp4') ? 'mp4' : 'webm';
+        const v = await saveBlob(base + '.' + ext, videoBlob, ext === 'mp4' ? 'video/mp4' : 'video/webm'); if (v) saved.push(v);
+      }
+      const j = await saveBlob(base + '.json', new Blob([JSON.stringify(L)], { type: 'application/json' }), 'application/json'); if (j) saved.push(j);
+    } catch (e) {}
+    lastSaved = saved;
+    if (saved.length) {
+      status(`기록을 저장했어요 (다운로드/구속측정기 폴더) · 공 ${L.throws.length}개, 놓친 후보 ${L.rejects.length}개`);
+      $('sendLog').classList.remove('hide');
+    } else status('기록을 저장하지 못했어요', true);
+  }
+  $('sendLog').onclick = () => { try { if (lastSaved.length) window.AndroidApp.shareFiles(lastSaved.join('|')); } catch (e) {} };
+
   function setupTracker(w, h) {
     if (rotate) { const t = w; w = h; h = t; }
     const s = Math.min(1, Math.sqrt(640 * 360 / (w * h)));
     const W = Math.round(w * s), H = Math.round(h * s);
     work.width = W; work.height = H; ov.width = W; ov.height = H;
     $('stage').style.aspectRatio = w + '/' + h;
-    tk = createTracker({ W, H, dir: +$('dir').value, ballCm: 6.7, color: $('color').value });
+    tk = createTracker({ W, H, dir: +$('dir').value, ballCm: 6.7, color: $('color').value, onReject: logReject });
     removed = new Set(); lastShown = null; lastMT = null; skips = 0; frames = 0; skipCheckAt = 0;
     render();
   }
@@ -458,6 +535,7 @@ function createTracker(opts) {
         $('diag').textContent = `처리 ${f.toFixed(0)}장/초 · 한 장 ${procMs.toFixed(0)}ms · 카메라 ${vid.videoWidth}×${vid.videoHeight}${rotate ? ' (회전 보정)' : ''} · 공 후보 ${diagBlobs}`;
         $('diag').className = 'status' + (f < 18 ? ' warn' : '');
         if (f < 18) $('diag').textContent += ' — 폰이 느려서 공을 놓칠 수 있어요';
+        if (log && log.diag.length < 3600) log.diag.push({ t: +mt.toFixed(1), fps: +f.toFixed(1), ms: +procMs.toFixed(1), blobs: diagBlobs, cam: vid.videoWidth + 'x' + vid.videoHeight });
         diagFrames = 0; diagBlobs = 0; diagAt = nowS;
       }
     }
@@ -510,8 +588,10 @@ function createTracker(opts) {
   function stop() {
     running = false;
     try { vid.pause(); } catch (e) {}
-    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
     if (tk) tk.flush();
+    const wasCam = mode === 'cam' && !!stream;
+    const doneSaving = wasCam ? finishLog() : Promise.resolve();
+    doneSaving.finally(() => { if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } });
     $('camBtn').textContent = '카메라 켜기';
     $('diag').classList.add('hide');
     if (wake) { try { wake.release(); } catch (e) {} wake = null; }
@@ -567,6 +647,8 @@ function createTracker(opts) {
     if ($('voice').value === '1') sayText('측정을 시작합니다');
     setupTracker(vid.videoWidth, vid.videoHeight);
     camT0 = performance.now() / 1000;
+    $('sendLog').classList.add('hide');
+    startLog(); startRecording();
     running = true; loop();
     const s = stream.getVideoTracks()[0].getSettings();
     status(`측정 중 · ${s.frameRate ? Math.round(s.frameRate) + 'fps' : ''} — 카메라를 흔들지 마세요`);
@@ -600,8 +682,8 @@ function createTracker(opts) {
       `<span class="tm">${mode === 'file' ? `<u onclick="__seek(${r.t})">${fmtT(r.t)}</u>` : fmtT(r.t)}</span>` +
       `<span class="v">${v[i].toFixed(0)} <small>km/h</small></span>` +
       `<button onclick="__del(${r.t})" aria-label="삭제">✕</button></li>`).reverse().join('');
-    if (mode === 'cam' && L.length && L[L.length - 1] !== lastShown) {
-      lastShown = L[L.length - 1];
+    if (mode === 'cam' && L.length && L[L.length - 1].t !== lastShown) {
+      lastShown = L[L.length - 1].t;
       $('lastV').textContent = v[v.length - 1].toFixed(0);
       if (navigator.vibrate) navigator.vibrate(60);
       if ($('voice').value === '1') sayText(Math.round(v[v.length - 1]) + '킬로');

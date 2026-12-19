@@ -132,6 +132,20 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun checkUpdate() { runOnUiThread { Updater.check(this@MainActivity, silent = false) } }
 
+        // ---- 측정 기록 저장: 다운로드/구속측정기 폴더 ----
+        @JavascriptInterface
+        fun fileBegin(name: String) { Recorder.begin(this@MainActivity, name) }
+
+        @JavascriptInterface
+        fun fileAppend(name: String, b64: String) { Recorder.append(name, b64) }
+
+        /** 저장된 위치(공유용 주소)를 돌려준다. 실패하면 "" */
+        @JavascriptInterface
+        fun fileFinish(name: String, mime: String): String = Recorder.finish(this@MainActivity, name, mime)
+
+        @JavascriptInterface
+        fun shareFiles(list: String) { runOnUiThread { Recorder.share(this@MainActivity, list.split('|').filter { it.isNotBlank() }) } }
+
         @JavascriptInterface
         fun speak(text: String) {
             runOnUiThread {
