@@ -45,6 +45,16 @@
   li button{background:none;border:0;color:var(--mute);font-size:18px;padding:0 4px}
   .note{color:var(--mute);font-size:12px;line-height:1.6;margin-top:16px}
   .hide{display:none!important}
+  /* 폰을 옆으로 세워 쓸 때: 왼쪽 카메라 화면·마지막 구속, 오른쪽 설정·기록 */
+  @media (orientation:landscape) and (max-height:700px){
+    main{max-width:none;display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);column-gap:16px;grid-auto-flow:row dense;align-items:start;padding:10px 16px 30px}
+    main>*{grid-column:2}
+    main>#left{grid-column:1;grid-row:1 / span 40;position:sticky;top:8px;max-height:calc(100vh - 16px);overflow:auto}
+    .stage{margin-bottom:6px}
+    .last{padding:10px}
+    .last b{font-size:56px}
+    h1{font-size:17px}
+  }
 </style>
 </head>
 <body>
@@ -63,10 +73,9 @@
         <option value="custom">직접 입력</option>
       </select>
     </label>
-    <label>공 색
+    <label class="hide">공 색
       <select id="color">
-        <option value="yellow">노란색</option>
-        <option value="white">흰색</option>
+        <option value="both">자동 (노란 공·흰 공 모두)</option>
       </select>
     </label>
   </div>
@@ -109,6 +118,7 @@
     <button class="btn ghost hide" id="sendLog">📤 지금까지 기록 보내기</button>
   </div>
 
+  <div id="left">
   <div class="stage" id="stage">
     <video id="vid" playsinline muted></video>
     <canvas id="ov"></canvas>
@@ -126,12 +136,14 @@
     <div><span>개수</span><b id="sCnt">0</b></div>
   </div>
   <ul id="list"></ul>
+  </div>
 
   <p class="note">
     • 흰 공은 흰 벽 앞을 지나가면 안 보여요. 공이 지나가는 뒤쪽이 어둡거나 색이 있는 곳에서 찍어 주세요. 흰 공은 노란 공보다 오차가 조금 더 커요.<br>
     • 공 크기(픽셀)를 실제 지름과 비교해서 거리를 환산하므로 줄자가 필요 없어요.<br>
     • 카메라는 고정하고, 공이 화면과 나란히 옆으로 지나가게 찍어야 정확해요. 정면으로 다가오는 공은 측정이 안 돼요.<br>
     • 30fps 영상 기준 오차는 ±10% 정도예요. 60fps·슬로모션으로 찍으면 더 정확해요.<br>
+    • 폰은 옆으로 눕혀(가로로) 세워 두세요. 앱 화면도 가로로 바뀌어요.<br>
     • 카메라는 삼각대나 받침에 고정하세요. 화면이 흔들리는 구간은 자동으로 건너뛰어요.<br>
     • 잘못 잡힌 공은 ✕로 지울 수 있고, 시간을 누르면 그 장면으로 이동해요.
   </p>
@@ -140,16 +152,18 @@
 <script>
 // ---- Pitch speed core: yellow-ball detection + tracking (shared by browser & node test) ----
 function createTracker(opts) {
-  const o = Object.assign({ W: 640, H: 360, dir: -1, ballCm: 6.7, color: 'yellow' }, opts);
+  const o = Object.assign({ W: 640, H: 360, dir: -1, ballCm: 6.7, color: 'yellow', whiteMt: false, szMin: 24, durMin: 0.22, ryMax: 0.0047 }, opts);
   const N = o.W * o.H;
-  const stat = new Float32Array(N);      // static-yellow accumulator
+
   const mask = new Uint8Array(N);
   const lab = new Int32Array(N);
   const stack = new Int32Array(N);
   const movedA = new Uint8Array(N);
   const yelA = new Uint8Array(N);
   const prevRGB = new Uint8Array(N * 3);   // 직전 프레임 색 (움직임 판정)
-  let havePrev = false;
+  const gA = new Uint8Array(N), gB = new Uint8Array(N);   // 1장 전, 2장 전 밝기
+  const motA = new Uint8Array(N), colA = new Uint8Array(N);
+  let havePrev = false, havePrev2 = false;
   let tracks = [];                        // active
   const results = [];
   let frameCount = 0;
@@ -194,21 +208,26 @@ function createTracker(opts) {
     let cnt = 0, mov = 0;
     for (let i = 0, p = 0, q = 0; i < N; i++, p += 4, q += 3) {
       const r = px[p], g = px[p + 1], b = px[p + 2];
-      const cy = o.color !== 'white' && isYellow(r, g, b) ? 1 : 0;
-      const cw = o.color !== 'yellow' && isWhite(r, g, b) ? 1 : 0;
-      const y = cy;
-      stat[i] = frameCount === 0 ? y : stat[i] * 0.97 + y * 0.03;
-      // 방금 전 프레임과 색이 크게 달라진 곳만 '움직이는 것'으로 본다 (잡티·가만히 있는 노란 물건 제외)
+      // 방금 전 프레임과 색이 크게 달라진 곳만 '움직이는 것'으로 본다 (잡티·가만히 있는 물건 제외)
       const d = Math.max(Math.abs(r - prevRGB[q]), Math.abs(g - prevRGB[q + 1]), Math.abs(b - prevRGB[q + 2]));
       const moved = havePrev && d > moveTh ? 1 : 0;
       mov += moved;
       prevRGB[q] = r; prevRGB[q + 1] = g; prevRGB[q + 2] = b;
-      movedA[i] = moved; yelA[i] = cy;
-      // 노란 공: 원래 노랗지 않던 자리에 나타난 노란색 / 흰 공: 방금 움직인 흰색 (흰 벽은 안 움직이니 빠짐)
-      const m = (y && stat[i] < 0.25) || (cw && moved) ? 1 : 0;
-      mask[i] = m; lab[i] = 0; cnt += m;
+      // 색과 상관없이: 1장 전·2장 전과 모두 달라진 곳 = 지금 이 자리에 '새로 나타난' 물체 (지나간 자리 잔상은 빠짐)
+      const gy = (r + 2 * g + b) >> 2;
+      const mt = havePrev2 && Math.abs(gy - gA[i]) > moveTh && Math.abs(gy - gB[i]) > moveTh ? 1 : 0;
+      gB[i] = gA[i]; gA[i] = gy;
+      movedA[i] = moved; motA[i] = mt; lab[i] = 0;
+      if (!moved && !mt) { yelA[i] = 0; colA[i] = 0; mask[i] = 0; continue; }   // 안 움직인 곳은 색 계산 생략(빠르게)
+      // 공 색은 고르지 않아도 됨: 노랑·흰색·움직임 모두 봄
+      const cy = isYellow(r, g, b) ? 1 : 0;
+      const cw = isWhite(r, g, b) ? 1 : 0;
+      yelA[i] = cy;
+      const c = cy || (cw && (o.whiteMt ? mt : moved)) ? 1 : 0;   // 흰 공은 '새로 나타난' 자리만 (흰 벽에 남는 지나간 자리 잔상 제외)
+      colA[i] = c;
+      mask[i] = c | mt; cnt += c;
     }
-    havePrev = true;
+    havePrev2 = havePrev; havePrev = true;
     if (mov > N * 0.35) { frameCount++; return []; }   // 화면 대부분이 변함(조명 급변·자동노출·흔들림)
     frameCount++;
     // 손에 들고 흔들리는지: 1/4 크기 흑백 화면을 위아래·좌우로 밀어 보며 가장 잘 맞는 이동을 찾는다
@@ -241,7 +260,7 @@ function createTracker(opts) {
     const camMove = prevG && gd / G.length > 10;
     prevG = G;
     moving = camMove ? 8 : Math.max(0, moving - 1);
-    if (moving || o.shaking) { tracks = []; return []; }
+    if (moving || o.shaking) { o.glitch = (o.glitch || 0) + 1; for (const tr of tracks) if (tr.pts.length >= 6) finalize(tr); tracks = []; return []; }
     if (frameCount < 20 || cnt > N * 0.02) return [];   // warming up or camera moving
     const blobs = [];
     let L = 0;
@@ -249,27 +268,37 @@ function createTracker(opts) {
       if (!mask[i] || lab[i]) continue;
       L++;
       let sp = 0; stack[sp++] = i; lab[i] = L;
-      let n = 0, nm = 0, ny = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+      let n = 0, nm = 0, ny = 0, nc = 0, x0 = W, x1 = 0, y0 = H, y1 = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, ysx = 0, ysy = 0, ysxx = 0, ysyy = 0, ysxy = 0;
       while (sp) {
         const j = stack[--sp];
         const x = j % W, y = (j / W) | 0;
-        n++; nm += movedA[j]; ny += yelA[j]; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+        n++; nm += movedA[j] | motA[j]; ny += yelA[j]; nc += colA[j]; sx += x;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+        if (yelA[j]) { ysx += x; ysy += y; ysxx += x * x; ysyy += y * y; ysxy += x * y; }
         if (x > 0 && mask[j - 1] && !lab[j - 1]) { lab[j - 1] = L; stack[sp++] = j - 1; }
         if (x < W - 1 && mask[j + 1] && !lab[j + 1]) { lab[j + 1] = L; stack[sp++] = j + 1; }
         if (y > 0 && mask[j - W] && !lab[j - W]) { lab[j - W] = L; stack[sp++] = j - W; }
         if (y < H - 1 && mask[j + W] && !lab[j + W]) { lab[j + W] = L; stack[sp++] = j + W; }
       }
-      const sc = W / 1920, aMin = 110 * sc * sc, aMax = 4000 * sc * sc;
-      if (n < Math.max(4, aMin) || n > aMax) continue;
+      const sc = W / 1920, aMin = 30 * sc * sc, aMax = 4000 * sc * sc;
+      if (n < Math.max(3, aMin) || n > aMax) continue;
+      const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      const colorBall = nc >= n * 0.5;
+      // 계속 뭔가 움직이는 자리(TV·사람)에서 나온 점은 공이 아님. 공은 지나갈 때 잠깐만 움직임
+      // 색으로 못 찾은 '움직이는 점'은 작고 꽉 찬 덩어리만 (팔·몸통 조각 제외)
+      if (!colorBall && (bw > W * 0.04 || bh > W * 0.04 || n < 0.3 * bw * bh || n < Math.max(6, 12 * (W / 640) ** 2))) continue;
       if (nm < n * 0.3) continue;              // 절반 이상이 방금 움직인 픽셀이어야 날아가는 공
-      const cx = sx / n, cy = sy / n;
-      const vxx = sxx / n - cx * cx, vyy = syy / n - cy * cy, vxy = sxy / n - cx * cy;
+      // 노란 공이 보이면 노란 점만으로 위치·크기를 잰다 (주변 움직임까지 합치면 공이 커 보여 구속이 낮게 나옴)
+      const isYel = ny >= Math.max(4, n * 0.3);
+      const m = isYel ? ny : n, Sx = isYel ? ysx : sx, Sy = isYel ? ysy : sy;
+      const cx = Sx / m, cy = Sy / m;
+      const vxx = (isYel ? ysxx : sxx) / m - cx * cx, vyy = (isYel ? ysyy : syy) / m - cy * cy, vxy = (isYel ? ysxy : sxy) / m - cx * cy;
       const tr = (vxx + vyy) / 2, det = Math.sqrt(Math.max(0, ((vxx - vyy) / 2) ** 2 + vxy * vxy));
       const minor = 4 * Math.sqrt(Math.max(0, tr - det)), major = 4 * Math.sqrt(tr + det);
-      if (minor < Math.max(2.4, W * 0.0045)) continue;   // 너무 작은 점(잡티)은 제외
-      blobs.push({ x: cx, y: cy, n, minor, major, yel: ny > n * 0.5 });
+      if (minor < Math.max(1.8, W * 0.003)) continue;   // 너무 작은 점(잡티)은 제외
+      blobs.push({ x: cx, y: cy, n, minor, major, yel: isYel, col: colorBall || isYel });
     }
-    if (blobs.length > 12) return [];        // 후보가 너무 많으면 잡티 많은 프레임
+    if (blobs.length > 30) return [];        // 후보가 너무 많으면 잡티 많은 프레임
     return blobs;
   }
 
@@ -283,6 +312,19 @@ function createTracker(opts) {
     const v = den ? num / den : 0;
     let rss = 0; for (const q of p) rss += (q[k] - (mk + v * (q.t - mt))) ** 2;
     return { v, rms: Math.sqrt(rss / n) };
+  }
+  // 공은 포물선으로 떨어지므로 세로는 2차식으로 맞춘다
+  function fitQuad(p, k) {
+    const n = p.length, t0 = p[0].t;
+    let S = [0, 0, 0, 0, 0], T = [0, 0, 0];
+    for (const q of p) { const t = q.t - t0; let tp = 1; for (let e = 0; e <= 4; e++) { S[e] += tp; if (e <= 2) T[e] += tp * q[k]; tp *= t; } }
+    const M = [[S[0], S[1], S[2]], [S[1], S[2], S[3]], [S[2], S[3], S[4]]];
+    const det3 = m => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    const D = det3(M);
+    if (n < 4 || Math.abs(D) < 1e-12) return fitLine(p, k);
+    const c = [0, 1, 2].map(j => det3(M.map((row, i) => row.map((v, jj) => jj === j ? T[i] : v))) / D);
+    let rss = 0; for (const q of p) { const t = q.t - t0; rss += (q[k] - (c[0] + c[1] * t + c[2] * t * t)) ** 2; }
+    return { rms: Math.sqrt(rss / n) };
   }
   function trim(p) {
     // drop slow wind-up/catch points at either end (ball still in hand / glove)
@@ -298,48 +340,111 @@ function createTracker(opts) {
     return p;
   }
   function rej(k, p) { if (o.onReject) o.onReject(k, p); return null; }
+  // 앞뒤에 엉뚱한 점(손·잡티)이 붙었으면 궤적에서 가장 벗어난 점부터 떼어 낸다
+  function prune(p) {
+    p = p.slice();
+    for (let guard = 0; guard < 40 && p.length >= 5; guard++) {
+      const n = p.length, t0 = p[0].t;
+      const mt = p.reduce((a, q) => a + q.t, 0) / n, mx = p.reduce((a, q) => a + q.x, 0) / n;
+      let num = 0, den = 0; for (const q of p) { num += (q.t - mt) * (q.x - mx); den += (q.t - mt) ** 2; }
+      const vx = den ? num / den : 0;
+      const qy = quadCoef(p, 'y');   // 세로는 포물선
+      let worst = -1, wr = 0;
+      p.forEach((q, i) => {
+        const t = q.t - t0;
+        const r = Math.hypot(q.x - (mx + vx * (q.t - mt)), q.y - (qy ? qy[0] + qy[1] * t + qy[2] * t * t : q.y));
+        if (r > wr) { wr = r; worst = i; }
+      });
+      if (wr <= Math.max(3, o.W * 0.012)) break;
+      p.splice(worst, 1);
+    }
+    return p;
+  }
+  function quadCoef(p, k) {
+    const n = p.length, t0 = p[0].t;
+    const S = [0, 0, 0, 0, 0], T = [0, 0, 0];
+    for (const q of p) { const t = q.t - t0; let tp = 1; for (let e = 0; e <= 4; e++) { S[e] += tp; if (e <= 2) T[e] += tp * q[k]; tp *= t; } }
+    const M = [[S[0], S[1], S[2]], [S[1], S[2], S[3]], [S[2], S[3], S[4]]];
+    const det3 = m => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    const D = det3(M);
+    if (n < 4 || Math.abs(D) < 1e-12) return null;
+    return [0, 1, 2].map(j => det3(M.map((row, i) => row.map((v, jj) => jj === j ? T[i] : v))) / D);
+  }
+  // 중간에 오래 끊긴 곳에서 나눠, 점이 가장 많은 한 덩어리만 본다 (공이 잠깐 가려진 뒤 엉뚱한 점과 이어진 경우)
+  function longestRun(p) {
+    const gap = Math.max(0.09, 4 * frameDt);
+    let best = [], cur = [p[0]];
+    for (let i = 1; i < p.length; i++) {
+      if (p[i].t - p[i - 1].t > gap) { if (cur.length > best.length) best = cur; cur = []; }
+      cur.push(p[i]);
+    }
+    return cur.length > best.length ? cur : best;
+  }
   function evaluate(p) {
-    p = trim(p);
+    p = trim(prune(longestRun(p)));
+    if (p.length >= 5) p = prune(p);
     const span = Math.abs(p[p.length - 1].x - p[0].x);
     if (p.length < 3) return rej(1, p);
     if (span < o.W * 0.08) return rej(2, p);
     // 흰 공은 흰 옷·글러브·손과 헷갈리기 쉬움 → 더 길게, 더 여러 번 보여야 인정
-    const whiteOnly = o.color === 'white' || (o.color === 'both' && !p.some(q => q.yel));
-    if (whiteOnly && (p.length < 4 || span < o.W * 0.22)) return rej(12, p);
+    // 날아가는 공은 거의 모든 장면에 찍힌다 (띄엄띄엄 이어진 잡티 궤적 제외)
+    const yel = p.filter(q => q.yel).length >= Math.max(3, p.length * 0.6);   // 노란 공으로 확실히 보인 궤적
+    const cover = (p.length - 1) / Math.max(1, (p[p.length - 1].t - p[0].t) / frameDt);
+    if (cover < (p.length >= 10 ? 0.4 : 0.6)) return rej(13, p);
+    // 색으로 확인되지 않은 공(흰 공·흐릿한 공·움직임으로만 잡힌 점)은 여러 번, 길게 보여야 인정
+    const nCol = p.filter(q => q.col).length;
+    if (!yel) {
+      // 흰 공·움직임으로만 잡힌 점: 여러 장면에 걸쳐 길게, 공다운 크기로 보여야 인정 (사람 손·옷 조각 제외)
+      const nMin = Math.min(7, Math.max(5, Math.round(0.13 / frameDt)));
+      const sz = p.reduce((a, q) => a + q.n, 0) / p.length;
+      const dur = p[p.length - 1].t - p[0].t;
+      if (p.length < nMin || span < o.W * 0.2 || sz < o.szMin * (o.W / 640) ** 2) return rej(12, p);
+      if (dur < o.durMin && !(span >= o.W * 0.5 && p.length >= 6)) return rej(14, p);   // 잠깐 스친 것은 공이 아님
+    }
     // 공은 일정한 빠르기로 날아간다: 구간마다 빠르기가 고르고 방향이 같아야 함
-    const sv = [];
+    const sv = []; let back = 0;
     for (let i = 0; i < p.length - 1; i++) {
       const dt = p[i + 1].t - p[i].t;
       if (dt <= 0 || dt > 0.35) return rej(3, p);                       // 중간에 너무 오래 끊기면 다른 물체
       const sx = (p[i + 1].x - p[i].x) / dt;
-      if (sx * o.dir <= 0) return rej(4, p);
+      if (sx * o.dir <= 0 && sv.length < 2) return rej(4, p);
+      if (sx * o.dir <= 0) { back++; if (back > Math.max(1, p.length * 0.15)) return rej(4, p); }
       sv.push(Math.abs(sx));
     }
     const smed = sv.slice().sort((a, b) => a - b)[sv.length >> 1];
-    for (const v of sv) if (v < 0.65 * smed || v > 1.55 * smed) return rej(5, p);   // 손에서 떠나는 순간 점이 섞이면 빠르기가 튐
-    const fx = fitLine(p, 'x'), fy = fitLine(p, 'y');
-    const vx = fx.v, vy = fy.v;
+    // 대부분 구간이 고른 빠르기여야 함 (흐린 공은 점 위치가 조금씩 흔들리므로 몇 구간 튀는 건 봐줌)
+    const good = sv.filter(v => v >= 0.6 * smed && v <= 1.7 * smed).length;
+    if (good < Math.max(2, Math.ceil(sv.length * 0.7))) return rej(5, p);
+    const fx = fitLine(p, 'x'), fy0 = fitLine(p, 'y'), fy = fitQuad(p, 'y');
+    const vx = fx.v, vy = fy0.v;
     if (Math.sign(vx) !== o.dir || Math.abs(vy) > Math.abs(vx)) return rej(6, p);
     if (fx.rms > o.W * 0.02) return rej(7, p);
     const vpx = Math.hypot(vx, vy);
-    if (vpx < o.W * 1.0) return rej(8, p);
+    if (vpx < o.W * 0.6) return rej(8, p);
     if (fy.rms > o.W * 0.025) return rej(9, p);
+    if (!yel && fy.rms > o.W * o.ryMax) return rej(15, p);   // 흰 공·움직임 궤적은 매끈한 포물선이어야 (사람 몸 조각은 들쭉날쭉)
     const ds = p.map(q => q.minor).sort((a, b) => a - b);
     const dia = ds[Math.min(ds.length - 1, Math.floor(ds.length * 0.6))];
-    if (ds[ds.length - 1] > ds[0] * 3) return rej(10, p);          // 크기가 들쭉날쭉하면 공이 아님
+    if (ds[Math.floor((ds.length - 1) * 0.85)] > ds[Math.ceil((ds.length - 1) * 0.15)] * 3) return rej(10, p);          // 크기가 들쭉날쭉하면 공이 아님
     const kmh = vpx / dia * (o.ballCm / 100) * 3.6;
-    if (kmh < 8 || kmh > 160) return rej(11, p);
+    if (kmh < 8 || kmh > (yel ? 160 : 100)) return rej(11, p);
     return { t: p[0].t, kmh, n: p.length, vpx, dia, pts: p };
   }
   // feed one frame: px = RGBA Uint8ClampedArray (W*H*4), t = seconds
+  let lastFeedT = null, frameDt = 1 / 30, dtCount = 0; const dts = [];
   function feed(px, t) {
+    if (lastFeedT !== null && t > lastFeedT && t - lastFeedT < 0.2) {
+      dts.push(t - lastFeedT); if (dts.length > 41) dts.shift();
+      if (dts.length >= 5 && (++dtCount % 10 === 0 || dts.length < 41)) frameDt = dts.slice().sort((a, b) => a - b)[dts.length >> 1];   // 장면 간격(중앙값)
+    }
+    lastFeedT = t;
     const blobs = detect(px);
     const W = o.W;
     const minStep = W * 0.015, maxStep = W * 0.12;   // per 1/30 s
     // retire stale tracks first
     const keep = [];
     for (const tr of tracks) {
-      if (t - tr.pts[tr.pts.length - 1].t > 0.14) finalize(tr); else keep.push(tr);
+      if (t - tr.pts[tr.pts.length - 1].t > Math.max(0.12, 4 * frameDt)) finalize(tr); else keep.push(tr);
     }
     tracks = keep;
     // longer tracks get first pick
@@ -385,13 +490,24 @@ function createTracker(opts) {
     tracks.push(...forks);
     // new tracks from unused blobs
     blobs.forEach((b, i) => { if (!used.has(i)) tracks.push({ pts: [Object.assign({ t }, b)] }); });
-    if (tracks.length > 60) tracks = tracks.slice(-60);
+    // 너무 많으면 긴 궤적(날아가는 공일 가능성 큼)을 남기고 한 점짜리 오래된 것부터 버린다
+    if (tracks.length > 150) { tracks.sort((a, b) => (b.pts.length - a.pts.length) || (b.pts[b.pts.length - 1].t - a.pts[a.pts.length - 1].t)); tracks.length = 150; }
     return blobs;
   }
-  function flush() { for (const tr of tracks) finalize(tr); tracks = []; }
+  let flushed = false;
+  function flush() { for (const tr of tracks) finalize(tr); tracks = []; flushed = true; }
   // join segments of the same throw, then score
   let cache = null, cacheLen = -1;
+  // 한 번 확정해서 알려 준 공은 나중에 다른 조각이 붙어도 사라지거나 바뀌지 않게 따로 보관
+  const confirmed = [];
   function list() {
+    const raw = rawList();
+    const now = flushed ? Infinity : (lastFeedT || 0);
+    const near = r => confirmed.some(c => Math.abs(c.t - r.t) < 1.0);
+    for (const r of raw) if (now - r.t > 1.0 && !near(r)) { confirmed.push(r); confirmed.sort((a, b) => a.t - b.t); }
+    return confirmed.slice();
+  }
+  function rawList() {
     if (cacheLen === segs.length) return cache;
     const ss = segs.slice().sort((a, b) => a[0].t - b[0].t);
     const groups = [];
@@ -399,10 +515,11 @@ function createTracker(opts) {
       let merged = false;
       for (const g of groups) {
         const last = g[g.length - 1];
-        if (sgm[0].t - last.t > 0.25 || sgm[0].t <= g[0].t - 1e-6) continue;
+        // 이어지는 조각만 붙인다 (나란히 달리는 잔상 궤적을 섞으면 점이 지그재그가 됨)
+        if (sgm[0].t - last.t > 0.25 || sgm[0].t < last.t - 1e-4) continue;
         const cand = g.concat(sgm).sort((a, b) => a.t - b.t).filter((q, i, a) => i === 0 || q.t - a[i - 1].t > 1e-4);   // 같은 순간 점은 하나만
         const fx = fitLine(cand, 'x');
-        if (Math.sign(fx.v) === o.dir && fitLine(cand, 'x').rms < o.W * 0.02 && fitLine(cand, 'y').rms < o.W * 0.03) {
+        if (Math.sign(fx.v) === o.dir && fx.rms < o.W * 0.02 && fitQuad(cand, 'y').rms < o.W * 0.03) {
           g.length = 0; g.push(...cand); merged = true; break;
         }
       }
@@ -422,6 +539,7 @@ function createTracker(opts) {
   }
   return { feed, flush, list, segs, opts: o };
 }
+
 
 
 </script>
@@ -444,7 +562,6 @@ function createTracker(opts) {
   $('ball').onchange = () => {
     $('customRow').classList.toggle('hide', $('ball').value !== 'custom');
     const c = $('ball').selectedOptions[0].dataset.color;
-    if (c) { $('color').value = c; if (tk) tk.opts.color = c; }
     render();
   };
   $('color').onchange = () => { if (tk) tk.opts.color = $('color').value; };
@@ -582,7 +699,7 @@ function createTracker(opts) {
     render();
   }
 
-  let rotate = false, diagFrames = 0, diagBlobs = 0, diagShake = 0, diagAt = 0, procMs = 0;
+  let rotate = false, diagFrames = 0, diagBlobs = 0, diagShake = 0, diagAt = 0, procMs = 0, grabMs = 0, feedMs = 0;
   function drawFrame() {
     if (!rotate) { wctx.drawImage(vid, 0, 0, work.width, work.height); return; }
     // 카메라 화면이 옆으로 누워 들어올 때: 시계 방향으로 90도 돌려서 그린다
@@ -598,8 +715,11 @@ function createTracker(opts) {
     const p0 = performance.now();
     drawFrame();
     const img = wctx.getImageData(0, 0, work.width, work.height);
+    const p1 = performance.now();
     const blobs = tk.feed(img.data, mt);
-    procMs = procMs * 0.9 + (performance.now() - p0) * 0.1;
+    const p2 = performance.now();
+    procMs = procMs * 0.9 + (p2 - p0) * 0.1;
+    grabMs = grabMs * 0.9 + (p1 - p0) * 0.1; feedMs = feedMs * 0.9 + (p2 - p1) * 0.1;
     diagFrames++; diagBlobs += blobs.length;
     if (tk.opts.shaking) diagShake++;
     if (mode === 'cam') {
@@ -614,7 +734,7 @@ function createTracker(opts) {
           $('diag').textContent = '📵 폰이 흔들려서 측정을 멈췄어요. 폰을 받침에 세워 고정해 주세요';
           $('diag').className = 'status warn';
         }
-        if (log && log.diag.length < 3600) log.diag.push({ t: +mt.toFixed(1), fps: +f.toFixed(1), ms: +procMs.toFixed(1), blobs: diagBlobs, cam: vid.videoWidth + 'x' + vid.videoHeight });
+        if (log && log.diag.length < 3600) log.diag.push({ t: +mt.toFixed(1), fps: +f.toFixed(1), ms: +procMs.toFixed(1), grab: +grabMs.toFixed(1), feed: +feedMs.toFixed(1), blobs: diagBlobs, cam: vid.videoWidth + 'x' + vid.videoHeight });
         diagFrames = 0; diagBlobs = 0; diagShake = 0; diagAt = nowS;
       }
     }
@@ -724,7 +844,7 @@ function createTracker(opts) {
   $('camBtn').onclick = async () => {
     if (running) { stop(); status('카메라를 껐어요'); return; }
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } } });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 60 } } });
     } catch (e) {
       status(window.isSecureContext === false ? '카메라는 https 주소에서만 켜져요' : '카메라를 켤 수 없어요. 크롬의 카메라 권한을 허용해 주세요', true); return;
     }
